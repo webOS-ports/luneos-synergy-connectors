@@ -52,7 +52,7 @@ func TestFilterHLSMasterOnDemand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := hlsVariantURIs(pl), []string{"https://m.example/v229.m3u8", "https://m.example/v230.m3u8", "https://m.example/v232.m3u8"}; !reflect.DeepEqual(got, want) {
+	if got, want := hlsVariantURIs(pl), []string{"https://m.example/v232.m3u8", "https://m.example/v230.m3u8", "https://m.example/v229.m3u8"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("variants %v, want %v", got, want)
 	}
 	if best.uri != "https://m.example/v232.m3u8" || best.height != 720 || best.audio != "234" {

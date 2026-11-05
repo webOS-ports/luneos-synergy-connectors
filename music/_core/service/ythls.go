@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -183,7 +184,8 @@ func hlsH264(codecs string) bool {
 // maxHeight -- those whose CODECS name AAC too, if any do -- with the audio renditions
 // they use, and no subtitle, caption or I-frame playlists. Without a variant at or
 // under maxHeight it keeps the shortest H.264 one. It returns the playlist and the
-// variant a player would want most (the tallest, then the highest bandwidth); an error
+// variant a player would want most (the tallest, then the highest bandwidth), which
+// it lists first; an error
 // when there is no H.264 variant at all.
 func ytFilterHLSMaster(body, masterURL string, maxHeight int) (string, hlsVariant, error) {
 	base, err := url.Parse(masterURL)
@@ -262,12 +264,18 @@ func ytFilterHLSMaster(body, masterURL string, maxHeight int) (string, hlsVarian
 		}
 		keep = []hlsVariant{low}
 	}
+	// Best first: an HLS player starts with the first variant and only then moves
+	// up or down as the network allows. YouTube lists 240p first, so playback
+	// started blurry and took a long time to sharpen, or never did.
+	sort.SliceStable(keep, func(i, j int) bool {
+		if keep[i].height != keep[j].height {
+			return keep[i].height > keep[j].height
+		}
+		return keep[i].bandwidth > keep[j].bandwidth
+	})
 	best := keep[0]
 	groups := map[string]bool{}
 	for _, v := range keep {
-		if v.height > best.height || (v.height == best.height && v.bandwidth > best.bandwidth) {
-			best = v
-		}
 		if v.audio != "" {
 			groups[v.audio] = true
 		}
