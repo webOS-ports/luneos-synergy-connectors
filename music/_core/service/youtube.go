@@ -262,27 +262,41 @@ func (y *youtubeProvider) StreamURLFormat(ctx context.Context, trackID, prefForm
 	return ytProxyURL(trackID, prefFormat), nil
 }
 
-// StreamURLVideo resolves a direct PROGRESSIVE video URL for a videoId — a single
-// muxed H.264+AAC file (itag 22 = 720p, falling back to itag 18 = 360p), as opposed to
-// the split video-only/audio-only "adaptiveFormats" the audio path uses. These two
-// legacy itags are what this device can actually play: the SoC's hardware decoder
-// (OMX.qcom.video.decoder.avc) only does H.264, not VP9/AV1 (modern YouTube's default
-// adaptive formats), and a single muxed file sidesteps having to mux/sync separate
-// video+audio streams ourselves. Implements the optional videoResolver capability (see
-// provider.go). Availability of itag 22 in particular is YouTube's choice and has grown
-// intermittent across the ecosystem generally; itag 18 is the more durable fallback.
+// StreamVideo resolves a playable video for a videoId (the optional videoResolver
+// capability, see provider.go). The SoC's hardware decoder (OMX.qcom.video.decoder.avc)
+// only does H.264, not VP9/AV1, so only H.264 with AAC is returned:
 //
-// As measured on 2026-11-05 (see itPlayerClients) this finds nothing: VISIONOS lists no
-// muxed format and ANDROID_VR's itag 18 is refused (403), so it returns an error. What
-// VISIONOS does offer for video is adaptive avc1 (which would need a muxer) and an HLS
-// master playlist with muxed avc1+mp4a variants beside VP9 ones.
-func (y *youtubeProvider) StreamURLVideo(ctx context.Context, trackID string) (string, error) {
-	return y.streamURL(ctx, trackID, "", "video")
+//   - a PROGRESSIVE file, a single muxed H.264+AAC stream (itag 22 = 720p, else itag
+//     18 = 360p), played as it is; or, when no client offers one that googlevideo serves,
+//   - HLS: the client's hlsManifestUrl, cut down by the local /ythls proxy to its H.264
+//     variants no taller than maxHeight (see ythls.go), for on-demand videos and live.
+//
+// As measured on 2026-11-05 (see itPlayerClients) the first finds nothing: VISIONOS
+// lists no muxed format and ANDROID_VR's itag 18 is refused (403). VISIONOS's HLS
+// master playlist has avc1 video variants (and VP9 ones for on-demand videos) whose
+// audio is a separate AAC rendition, MPEG-TS segments throughout. maxHeight <= 0 or
+// over ytHLSMaxHeight means ytHLSMaxHeight (720).
+func (y *youtubeProvider) StreamVideo(ctx context.Context, trackID string, maxHeight int) (videoStream, error) {
+	if maxHeight <= 0 || maxHeight > ytHLSMaxHeight {
+		maxHeight = ytHLSMaxHeight
+	}
+	r, err := y.resolve(ctx, trackID, "", "video", maxHeight)
+	if err != nil {
+		return videoStream{}, err
+	}
+	return r, nil
 }
 
 func (y *youtubeProvider) streamURL(ctx context.Context, trackID, prefFormat, kind string) (string, error) {
+	r, err := y.resolve(ctx, trackID, prefFormat, kind, ytHLSMaxHeight)
+	return r.URL, err
+}
+
+// resolve asks the player clients in turn for trackID: an audio URL (kind "audio"), or
+// a video (kind "video": progressive, else HLS no taller than maxHeight).
+func (y *youtubeProvider) resolve(ctx context.Context, trackID, prefFormat, kind string, maxHeight int) (videoStream, error) {
 	if trackID == "" {
-		return "", fmt.Errorf("no track id")
+		return videoStream{}, fmt.Errorf("no track id")
 	}
 	// Build the attempt list: anonymous clients FIRST — ANDROID_VR + a visitor session
 	// resolves official music with no login, no cipher, no throttle. The OAuth clients
@@ -357,11 +371,27 @@ resolve:
 			log.Printf("youtube player %s(%s): formats=%d/%d hls=%v dash=%v", cl.name, trackID,
 				len(streaming.Formats), len(streaming.AdaptiveFormats), streaming.HlsManifestURL != "", streaming.DashManifestURL != "")
 			var directURL, cipher string
-			var pickedItag int
+			var pickedItag, pickedHeight int
 			var pickedMime string
 			if f, ok := ytPickFormat(streaming, kind, prefFormat); ok {
 				directURL, cipher = f.URL, f.SignatureCipher
-				pickedItag, pickedMime = f.Itag, f.MimeType
+				pickedItag, pickedMime, pickedHeight = f.Itag, f.MimeType, f.Height
+			}
+			// No progressive video that plays: this client's HLS, if it has one.
+			hls := func() (videoStream, error) {
+				if streaming.HlsManifestURL == "" {
+					return videoStream{}, fmt.Errorf("%s: no progressive H.264 and no HLS", cl.name)
+				}
+				var details struct {
+					IsLive bool `json:"isLive"`
+				}
+				_ = json.Unmarshal(res["videoDetails"], &details)
+				v, err := ytResolveHLS(ctx, trackID, streaming.HlsManifestURL, maxHeight, details.IsLive)
+				if err != nil {
+					return videoStream{}, fmt.Errorf("%s: %w", cl.name, err)
+				}
+				log.Printf("youtube player %s(%s): resolved video as HLS (verified) [%dp, live %v]", cl.name, trackID, v.Height, v.Live)
+				return v, nil
 			}
 			best := directURL
 			if best == "" && cipher != "" { // TVHTML5 gives ciphered URLs -- descramble via base.js
@@ -396,14 +426,26 @@ resolve:
 						reportFormats(ctx, ytFmtLabel(pickedItag, pickedMime), avail)
 					}
 					log.Printf("youtube player %s(%s): resolved %s url (verified) [itag %d]", cl.name, trackID, kind, pickedItag)
-					return best, nil
+					out := videoStream{URL: best}
+					if kind == "video" {
+						out.Protocol, out.Height = "progressive", pickedHeight
+					}
+					return out, nil
 				}
 				lastErr = fmt.Errorf("%s: resolved url failed playability probe", cl.name)
 				log.Printf("youtube player %s(%s): %v", cl.name, trackID, lastErr)
-				continue
+			} else {
+				lastErr = fmt.Errorf("%s: no direct %s url (ciphered?)", cl.name, kind)
+				log.Printf("youtube player %s(%s): %v", cl.name, trackID, lastErr)
 			}
-			lastErr = fmt.Errorf("%s: no direct %s url (ciphered?)", cl.name, kind)
-			log.Printf("youtube player %s(%s): %v", cl.name, trackID, lastErr)
+			if kind == "video" {
+				v, err := hls()
+				if err == nil {
+					return v, nil
+				}
+				lastErr = err
+				log.Printf("youtube player %s(%s): %v", cl.name, trackID, err)
+			}
 		}
 		// AUTO-HEAL: a whole pass produced no *playable* url. Force-refresh the visitor
 		// session + cipher transforms ONCE and retry — this recovers the stale state that
@@ -417,7 +459,7 @@ resolve:
 		}
 		break
 	}
-	return "", fmt.Errorf("youtube: could not resolve stream url: %v", lastErr)
+	return videoStream{}, fmt.Errorf("youtube: could not resolve stream url: %v", lastErr)
 }
 
 // ytFormat is one entry of streamingData.formats / adaptiveFormats.

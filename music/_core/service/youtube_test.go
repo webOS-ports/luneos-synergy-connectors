@@ -177,9 +177,9 @@ func TestResolveVisionOSFirst(t *testing.T) {
 	if err != nil || u != gv.URL+"/vis140" {
 		t.Fatalf("audio: %q, %v", u, err)
 	}
-	u, err = y.StreamURLVideo(context.Background(), "vid")
-	if err != nil || u != gv.URL+"/vis18" {
-		t.Fatalf("video: %q, %v", u, err)
+	v, err := y.StreamVideo(context.Background(), "vid", 0)
+	if err != nil || v.URL != gv.URL+"/vis18" || v.Protocol != "progressive" {
+		t.Fatalf("video: %+v, %v", v, err)
 	}
 	if got := it.seen(); !reflect.DeepEqual(got, []string{"VISIONOS", "VISIONOS"}) {
 		t.Fatalf("clients asked %v", got)
@@ -223,9 +223,9 @@ func TestResolveVideoSkipsClientWithoutMuxed(t *testing.T) {
 		"ANDROID_VR": playerOK(map[int]string{18: gv.URL + "/vr18"}, nil),
 	}}
 	withFakeYouTube(t, it)
-	u, err := (&youtubeProvider{}).StreamURLVideo(context.Background(), "vid")
-	if err != nil || u != gv.URL+"/vr18" {
-		t.Fatalf("video: %q, %v", u, err)
+	v, err := (&youtubeProvider{}).StreamVideo(context.Background(), "vid", 0)
+	if err != nil || v.URL != gv.URL+"/vr18" {
+		t.Fatalf("video: %+v, %v", v, err)
 	}
 	if got := it.seen(); !reflect.DeepEqual(got, []string{"VISIONOS", "ANDROID_VR"}) {
 		t.Fatalf("clients asked %v", got)

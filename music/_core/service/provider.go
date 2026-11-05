@@ -31,14 +31,22 @@ type formatSelector interface {
 	StreamURLFormat(ctx context.Context, trackID, format string) (string, error)
 }
 
-// videoResolver is an OPTIONAL provider capability: resolve a direct, playable VIDEO
-// url (as opposed to StreamURL's audio-only url) for a track id. Only YouTube
-// implements it (progressive itag 22/18 — see youtube.go). Unlike /provider/<id>/play,
-// the "resolveVideo" action does NOT hand the url to the internal headless audio
-// pipeline — it hands the raw url back to the caller, which launches it via the
-// native hardware-decoding Video Player app instead.
+// videoResolver is an OPTIONAL provider capability: resolve a playable VIDEO (as
+// opposed to StreamURL's audio-only url) for a track id, no taller than maxHeight
+// (0: the provider's default). Only YouTube implements it (a progressive file, else
+// HLS -- see youtube.go). Unlike /provider/<id>/play, the "resolveVideo" action does NOT
+// hand the url to the internal headless audio pipeline -- it hands it back to the
+// caller, which plays it in the native hardware-decoding Videos app instead.
 type videoResolver interface {
-	StreamURLVideo(ctx context.Context, trackID string) (string, error)
+	StreamVideo(ctx context.Context, trackID string, maxHeight int) (videoStream, error)
+}
+
+// videoStream is what resolveVideo answers: the url and how to play it.
+type videoStream struct {
+	URL      string `json:"url"`
+	Protocol string `json:"protocol"`         // "progressive" (one file) or "hls"
+	Height   int    `json:"height,omitempty"` // of the picture, where known
+	Live     bool   `json:"live,omitempty"`   // a live stream (HLS only)
 }
 
 // current stream context so /stream/switchformat can re-resolve the playing track in a
@@ -244,8 +252,10 @@ func handleProviderRoute(w http.ResponseWriter, r *http.Request) {
 	case "playlists", "playlist":
 		handlePlaylistRoute(w, r, p, action)
 	case "resolveVideo":
+		// {trackId, maxHeight?} -> {url, protocol, height?, live?}
 		var body struct {
-			TrackID string `json:"trackId"`
+			TrackID   string `json:"trackId"`
+			MaxHeight int    `json:"maxHeight"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		vr, ok := p.(videoResolver)
@@ -253,12 +263,12 @@ func handleProviderRoute(w http.ResponseWriter, r *http.Request) {
 			httpErr(w, http.StatusConflict, id+" has no video stream")
 			return
 		}
-		url, err := vr.StreamURLVideo(r.Context(), body.TrackID)
+		v, err := vr.StreamVideo(r.Context(), body.TrackID, body.MaxHeight)
 		if err != nil {
 			httpErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		writeJSON(w, map[string]string{"url": url})
+		writeJSON(w, v)
 	default:
 		httpErr(w, http.StatusBadRequest, "unknown action: "+action)
 	}
