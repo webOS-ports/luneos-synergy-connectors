@@ -11,6 +11,9 @@ var Config = {
 	// The providers, by the folder they are installed in (providers/<name>.js on the device,
 	// video/<name>/provider/ in the repository).
 	PROVIDERS: ["jellyfin", "emby", "upnp", "peertube", "plex", "m3u", "mediathek", "archive", "owncast"],
+	// Providers that come in packages of their own, not in the default image: loaded when
+	// installed (providers/<name>.js), left out when not.
+	OPTIONAL_PROVIDERS: [],
 	// How Jellyfin and Plex hear of this client.
 	CLIENT_NAME: "LuneOS Videos",
 	CLIENT_VERSION: "1.0.0",
