@@ -16,10 +16,11 @@ import (
 // fakeInnerTube stands in for www.youtube.com: "/" is the visitor bootstrap page, and
 // /youtubei/v1/player answers per clientName with whatever the test put in reply.
 type fakeInnerTube struct {
-	mu      sync.Mutex
-	clients []string                 // clientName of every player request, in order
-	bodies  []map[string]interface{} // their decoded bodies
-	headers []http.Header
+	mu       sync.Mutex
+	clients  []string                 // clientName of every player request, in order
+	bodies   []map[string]interface{} // their decoded bodies
+	headers  []http.Header
+	searches []map[string]interface{} // bodies of /search requests
 	// reply, keyed on clientName: an HTTP status (int) or a player response (string).
 	reply map[string]interface{}
 }
@@ -27,6 +28,17 @@ type fakeInnerTube struct {
 func (f *fakeInnerTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" {
 		fmt.Fprint(w, `<script>ytcfg.set({"visitorData": "VD-FAKE"})</script>`)
+		return
+	}
+	if r.URL.Path == "/youtubei/v1/search" {
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.searches = append(f.searches, body)
+		f.mu.Unlock()
+		fmt.Fprint(w, `{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[`+
+			`{"videoRenderer":{"videoId":"v1","title":{"runs":[{"text":"A talk"}]},"ownerText":{"runs":[{"text":"Chan"}]},"lengthText":{"simpleText":"12:01"}}},`+
+			`{"videoRenderer":{"videoId":"l1","title":{"runs":[{"text":"On now"}]}}}]}}]}}}}}`)
 		return
 	}
 	if r.URL.Path != "/youtubei/v1/player" {
@@ -300,5 +312,55 @@ func TestStreamingDataDecode(t *testing.T) {
 	}
 	if ytFindItag(st, 22) != nil || st.HlsManifestURL == "" {
 		t.Errorf("%+v", st)
+	}
+}
+
+// Search sends the web site's "Video" filter, and with "live" its "Video, Live" one.
+func TestSearchFilters(t *testing.T) {
+	it := &fakeInnerTube{reply: map[string]interface{}{}}
+	withFakeYouTube(t, it)
+	y := &youtubeProvider{}
+	tracks, err := y.Search(context.Background(), "talks", 10)
+	if err != nil || len(tracks) != 2 || tracks[0].ID != "v1" || tracks[0].DurationMs != 721000 || tracks[1].DurationMs != 0 {
+		t.Fatalf("%+v, %v", tracks, err)
+	}
+	if _, err := y.SearchFiltered(context.Background(), "news", "live", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := y.SearchFiltered(context.Background(), "news", "shorts", 1); err == nil {
+		t.Fatal("unknown filter accepted")
+	}
+	var got [][2]interface{}
+	for _, b := range it.searches {
+		got = append(got, [2]interface{}{b["query"], b["params"]})
+	}
+	want := [][2]interface{}{{"talks", "EgIQAQ%3D%3D"}, {"news", "EgQQAUAB"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("searches %v, want %v", got, want)
+	}
+}
+
+func TestSearchRouteFilter(t *testing.T) {
+	it := &fakeInnerTube{reply: map[string]interface{}{}}
+	withFakeYouTube(t, it)
+	withProviders(t, &youtubeProvider{}, &fakeProvider{id: "tidal"})
+	get := func(path string) (int, map[string]interface{}) {
+		rec := httptest.NewRecorder()
+		handleProviderRoute(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		out := map[string]interface{}{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	if code, out := get("/provider/youtube/search?q=news&filter=live&limit=5"); code != 200 || len(out["tracks"].([]interface{})) != 2 {
+		t.Fatalf("%d %v", code, out)
+	}
+	if len(it.searches) != 1 || it.searches[0]["params"] != "EgQQAUAB" {
+		t.Fatalf("searches %v", it.searches)
+	}
+	if code, _ := get("/provider/tidal/search?q=x&filter=live"); code != http.StatusBadRequest {
+		t.Fatalf("tidal with a filter: %d", code)
+	}
+	if code, _ := get("/provider/youtube/search?q=x&filter=nope"); code != http.StatusBadGateway {
+		t.Fatalf("unknown filter: %d", code)
 	}
 }

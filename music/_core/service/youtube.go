@@ -600,8 +600,26 @@ func ytProbePlayable(ctx context.Context, u string) bool {
 	return true
 }
 
+// ytSearchParams are the search filters ("sp" / params, a base64 protobuf, as the
+// YouTube web site's filter menu sets them): "" is type Video, "live" is type Video and
+// feature Live (streams on now).
+var ytSearchParams = map[string]string{
+	"":     "EgIQAQ%3D%3D",
+	"live": "EgQQAUAB",
+}
+
 // Search queries YouTube (WEB client, video filter) and returns normalised tracks.
 func (y *youtubeProvider) Search(ctx context.Context, query string, limit int) ([]providerTrack, error) {
+	return y.SearchFiltered(ctx, query, "", limit)
+}
+
+// SearchFiltered is Search with one of ytSearchParams' filters (the optional
+// filteredSearcher capability, see provider.go).
+func (y *youtubeProvider) SearchFiltered(ctx context.Context, query, filter string, limit int) ([]providerTrack, error) {
+	params, ok := ytSearchParams[filter]
+	if !ok {
+		return nil, fmt.Errorf("youtube: no search filter %q", filter)
+	}
 	if query == "" {
 		return []providerTrack{}, nil
 	}
@@ -614,7 +632,7 @@ func (y *youtubeProvider) Search(ctx context.Context, query string, limit int) (
 	// INVALID_ARGUMENT.
 	res, err := innertubePost(ctx, "www.youtube.com", "search", web, map[string]interface{}{
 		"query":  query,
-		"params": "EgIQAQ%3D%3D", // filter: videos only
+		"params": params,
 	}, "", ytVisitorData(ctx, false))
 	if err != nil {
 		return nil, err

@@ -41,6 +41,13 @@ type videoResolver interface {
 	StreamVideo(ctx context.Context, trackID string, maxHeight int) (videoStream, error)
 }
 
+// filteredSearcher is an OPTIONAL provider capability: search with one of the
+// provider's own filters (GET /provider/<id>/search?q=&filter=). YouTube's: "live",
+// streams that are on now.
+type filteredSearcher interface {
+	SearchFiltered(ctx context.Context, query, filter string, limit int) ([]providerTrack, error)
+}
+
 // videoStream is what resolveVideo answers: the url and how to play it.
 type videoStream struct {
 	URL      string `json:"url"`
@@ -119,9 +126,9 @@ func registerProvider(p MusicProvider) {
 // Spotify is always registered but is useless without a login session.
 func providerReady(id string) bool {
 	if id == "youtube" {
-		// Official-song playback now works self-contained: the ANDROID_VR InnerTube
-		// client returns direct, un-ciphered, un-throttled audio URLs, and an anonymous
-		// visitor session (visitorData + visitor cookies) clears the bot-check — no
+		// Playback works self-contained: the VISIONOS InnerTube client (ANDROID_VR
+		// until 2026-08) returns direct, un-ciphered audio URLs, and an anonymous
+		// visitor session (visitorData + visitor cookies) clears the bot-check -- no
 		// OAuth, no PoToken, no signature descrambling. Always available.
 		return true
 	}
@@ -185,7 +192,18 @@ func handleProviderRoute(w http.ResponseWriter, r *http.Request) {
 		if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
 			limit = l
 		}
-		tracks, err := p.Search(r.Context(), q, limit)
+		var tracks []providerTrack
+		var err error
+		if filter := r.URL.Query().Get("filter"); filter != "" {
+			fs, ok := p.(filteredSearcher)
+			if !ok {
+				httpErr(w, http.StatusBadRequest, id+" cannot filter its search")
+				return
+			}
+			tracks, err = fs.SearchFiltered(r.Context(), q, filter, limit)
+		} else {
+			tracks, err = p.Search(r.Context(), q, limit)
+		}
 		if err != nil {
 			httpErr(w, http.StatusBadGateway, err.Error())
 			return

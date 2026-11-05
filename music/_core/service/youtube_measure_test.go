@@ -360,3 +360,24 @@ func TestYouTubeMeasureHLS(t *testing.T) {
 		}
 	}
 }
+
+// TestYouTubeMeasureSearch runs a real search with each filter and logs what comes back.
+// Only with YT_MEASURE_SEARCH=<query>.
+func TestYouTubeMeasureSearch(t *testing.T) {
+	q := os.Getenv("YT_MEASURE_SEARCH")
+	if q == "" {
+		t.Skip("set YT_MEASURE_SEARCH=<query> to search YouTube")
+	}
+	for _, filter := range []string{"", "live"} {
+		ytMeasurePause()
+		tracks, err := (&youtubeProvider{}).SearchFiltered(context.Background(), q, filter, 8)
+		if err != nil {
+			t.Errorf("filter %q: %v", filter, err)
+			continue
+		}
+		t.Logf("filter %q: %d results", filter, len(tracks))
+		for _, tr := range tracks {
+			t.Logf("  %s %q by %q, %d ms, %q", tr.ID, tr.Title, tr.Artist, tr.DurationMs, tr.Published)
+		}
+	}
+}
