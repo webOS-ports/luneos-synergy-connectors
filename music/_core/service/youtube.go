@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -373,7 +374,7 @@ resolve:
 			var directURL, cipher string
 			var pickedItag, pickedHeight int
 			var pickedMime string
-			if f, ok := ytPickFormat(streaming, kind, prefFormat); ok {
+			if f, ok := ytPickFormat(streaming, kind, prefFormat, maxHeight); ok {
 				directURL, cipher = f.URL, f.SignatureCipher
 				pickedItag, pickedMime, pickedHeight = f.Itag, f.MimeType, f.Height
 			}
@@ -429,6 +430,7 @@ resolve:
 					out := videoStream{URL: best}
 					if kind == "video" {
 						out.Protocol, out.Height = "progressive", pickedHeight
+						out.Heights = ytVideoHeights(streaming)
 					}
 					return out, nil
 				}
@@ -499,30 +501,34 @@ func ytFindItag(st ytStreamingData, itag int) *ytFormat {
 
 // ytPickFormat chooses the format to play: for audio AAC (itag 140), then the Opus
 // tiers, then any audio, with the itags matching prefFormat (an ytFmtLabel label, from
-// the format selector) moved to the front; for video the progressive muxed H.264+AAC
-// itags only, 22 (720p) then 18 (360p) -- the SoC decoder is H.264-only and a single
-// muxed file needs no muxing here. A format counts when it has a direct URL or a
-// signatureCipher; ok is false when none does.
-func ytPickFormat(st ytStreamingData, kind, prefFormat string) (ytFormat, bool) {
-	list := st.AdaptiveFormats
-	var order []int
+// the format selector) moved to the front; for video the first of ytVideoFormats no
+// taller than maxHeight (any, for maxHeight <= 0), else the last of them. A format
+// counts when it has a direct URL or a signatureCipher; ok is false when none does.
+func ytPickFormat(st ytStreamingData, kind, prefFormat string, maxHeight int) (ytFormat, bool) {
 	if kind == "video" {
-		list = st.Formats
-		order = []int{22, 18}
-	} else {
-		order = []int{140, 251, 250, 249, 0}
-		if prefFormat != "" {
-			var pref []int
-			for _, it := range []int{139, 140, 141, 249, 250, 251, 256, 258} {
-				if ytFmtLabel(it, "") == prefFormat {
-					pref = append(pref, it)
-				}
-			}
-			order = append(pref, order...)
+		list := ytVideoFormats(st)
+		if len(list) == 0 {
+			return ytFormat{}, false
 		}
+		for _, f := range list {
+			if maxHeight <= 0 || f.Height <= maxHeight {
+				return f, true
+			}
+		}
+		return list[len(list)-1], true
+	}
+	order := []int{140, 251, 250, 249, 0}
+	if prefFormat != "" {
+		var pref []int
+		for _, it := range []int{139, 140, 141, 249, 250, 251, 256, 258} {
+			if ytFmtLabel(it, "") == prefFormat {
+				pref = append(pref, it)
+			}
+		}
+		order = append(pref, order...)
 	}
 	for _, want := range order {
-		for _, f := range list {
+		for _, f := range st.AdaptiveFormats {
 			match := want > 0 && f.Itag == want
 			if want == 0 {
 				match = strings.HasPrefix(f.MimeType, "audio/")
@@ -533,6 +539,38 @@ func ytPickFormat(st ytStreamingData, kind, prefFormat string) (ytFormat, bool) 
 		}
 	}
 	return ytFormat{}, false
+}
+
+// ytVideoFormats is the progressive files a video can be played from, best first: the
+// muxed H.264+AAC itags only, 22 (720p) then 18 (360p) -- the SoC decoder is
+// H.264-only and a single muxed file needs no muxing here -- that have a direct URL or
+// a signatureCipher.
+func ytVideoFormats(st ytStreamingData) []ytFormat {
+	var out []ytFormat
+	for _, want := range []int{22, 18} {
+		for _, f := range st.Formats {
+			if f.Itag == want && (f.URL != "" || f.SignatureCipher != "") {
+				out = append(out, f)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// ytVideoHeights is the heights of ytVideoFormats up to ytHLSMaxHeight, each once,
+// tallest first: those a progressive video can be resolved at.
+func ytVideoHeights(st ytStreamingData) []int {
+	seen := map[int]bool{}
+	var out []int
+	for _, f := range ytVideoFormats(st) {
+		if f.Height > 0 && f.Height <= ytHLSMaxHeight && !seen[f.Height] {
+			seen[f.Height] = true
+			out = append(out, f.Height)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(out)))
+	return out
 }
 
 // ytFmtLabel maps a YouTube audio itag / mimeType to a short quality badge string.

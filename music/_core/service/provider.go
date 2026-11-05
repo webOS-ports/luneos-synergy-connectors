@@ -51,9 +51,10 @@ type filteredSearcher interface {
 // videoStream is what resolveVideo answers: the url and how to play it.
 type videoStream struct {
 	URL      string `json:"url"`
-	Protocol string `json:"protocol"`         // "progressive" (one file) or "hls"
-	Height   int    `json:"height,omitempty"` // of the picture, where known
-	Live     bool   `json:"live,omitempty"`   // a live stream (HLS only)
+	Protocol string `json:"protocol"`          // "progressive" (one file) or "hls"
+	Height   int    `json:"height,omitempty"`  // of the picture, where known
+	Heights  []int  `json:"heights,omitempty"` // it can be resolved at (as maxHeight), tallest first
+	Live     bool   `json:"live,omitempty"`    // a live stream (HLS only)
 }
 
 // current stream context so /stream/switchformat can re-resolve the playing track in a
@@ -270,7 +271,7 @@ func handleProviderRoute(w http.ResponseWriter, r *http.Request) {
 	case "playlists", "playlist":
 		handlePlaylistRoute(w, r, p, action)
 	case "resolveVideo":
-		// {trackId, maxHeight?} -> {url, protocol, height?, live?}
+		// {trackId, maxHeight?} -> {url, protocol, height?, heights?, live?}
 		var body struct {
 			TrackID   string `json:"trackId"`
 			MaxHeight int    `json:"maxHeight"`

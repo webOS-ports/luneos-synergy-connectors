@@ -88,6 +88,32 @@ func TestFilterHLSMasterLowerHeight(t *testing.T) {
 	}
 }
 
+// The heights are those of the H.264 variants up to 720, whatever maxHeight is asked for
+// later; with none that short, the shortest, which every maxHeight gets.
+func TestHLSHeights(t *testing.T) {
+	if got := ytHLSHeights(vodMaster, "https://m.example/master"); !reflect.DeepEqual(got, []int{720, 360, 240}) {
+		t.Errorf("on demand: %v", got)
+	}
+	twice := "#EXTM3U\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=5,CODECS=\"avc1.4D401E,mp4a.40.2\",RESOLUTION=640x360\nhttps://m.example/a.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=9,CODECS=\"avc1.4D401F,mp4a.40.2\",RESOLUTION=1280x720\nhttps://m.example/b.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=7,CODECS=\"avc1.4D401E,mp4a.40.2\",RESOLUTION=640x360\nhttps://m.example/c.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=3,CODECS=\"avc1.4D401E\",RESOLUTION=854x480\nhttps://m.example/d.m3u8\n"
+	if got := ytHLSHeights(twice, "https://m.example/master"); !reflect.DeepEqual(got, []int{720, 360}) {
+		t.Errorf("each once, those with AAC: %v", got)
+	}
+	tall := "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9,CODECS=\"avc1.640028\",RESOLUTION=1920x1080\nhttps://m.example/v.m3u8\n"
+	if got := ytHLSHeights(tall, "https://m.example/master"); !reflect.DeepEqual(got, []int{1080}) {
+		t.Errorf("only taller than 720: %v", got)
+	}
+	vp9 := "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9,CODECS=\"vp09.00.31.08\",RESOLUTION=1280x720\nhttps://m.example/v.m3u8\n"
+	for _, m := range []string{vp9, "<html>"} {
+		if got := ytHLSHeights(m, "https://m.example/master"); got != nil {
+			t.Errorf("%q: %v", m, got)
+		}
+	}
+}
+
 func TestFilterHLSMasterNoH264(t *testing.T) {
 	m := "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"vp09.00.31.08,mp4a.40.2\",RESOLUTION=1280x720\nhttps://m.example/v.m3u8\n" +
 		"#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"av01.0.05M.08\",RESOLUTION=1280x720\nhttps://m.example/a.m3u8\n"
@@ -239,8 +265,8 @@ func TestResolveVideoAsHLS(t *testing.T) {
 		it := &fakeInnerTube{reply: map[string]interface{}{"VISIONOS": playerHLS(hls.srv.URL+"/master", live)}}
 		withFakeYouTube(t, it)
 		v, err := (&youtubeProvider{}).StreamVideo(context.Background(), "vid", 0)
-		want := videoStream{URL: "http://127.0.0.1:8730/ythls?id=vid&h=720", Protocol: "hls", Height: 360, Live: live}
-		if err != nil || v != want {
+		want := videoStream{URL: "http://127.0.0.1:8730/ythls?id=vid&h=720", Protocol: "hls", Height: 360, Heights: []int{360}, Live: live}
+		if err != nil || !reflect.DeepEqual(v, want) {
 			t.Fatalf("live %v: %+v, %v; want %+v", live, v, err, want)
 		}
 		if got := it.seen(); !reflect.DeepEqual(got, []string{"VISIONOS"}) {
@@ -264,8 +290,13 @@ func TestResolveVideoAsHLS(t *testing.T) {
 	tall := newFakeHLS(t, func(base string) string { return strings.ReplaceAll(vodMaster, "https://m.example", base) })
 	withFakeYouTube(t, &fakeInnerTube{reply: map[string]interface{}{"VISIONOS": playerHLS(tall.srv.URL+"/master", false)}})
 	v, err := (&youtubeProvider{}).StreamVideo(context.Background(), "vid", 1080)
-	if err != nil || v.Height != 720 || v.URL != "http://127.0.0.1:8730/ythls?id=vid&h=720" {
+	if err != nil || v.Height != 720 || v.URL != "http://127.0.0.1:8730/ythls?id=vid&h=720" || !reflect.DeepEqual(v.Heights, []int{720, 360, 240}) {
 		t.Fatalf("1080 asked: %+v, %v", v, err)
+	}
+	// Asked for less: that, with the same heights to choose from.
+	v, err = (&youtubeProvider{}).StreamVideo(context.Background(), "vid", 240)
+	if err != nil || v.Height != 240 || v.URL != "http://127.0.0.1:8730/ythls?id=vid&h=240" || !reflect.DeepEqual(v.Heights, []int{720, 360, 240}) {
+		t.Fatalf("240 asked: %+v, %v", v, err)
 	}
 	if tall.count("/v270.m3u8") != 0 {
 		t.Error("the 1080p variant was fetched")
@@ -310,7 +341,7 @@ func TestResolveVideoProgressiveBeforeHLS(t *testing.T) {
 		`"adaptiveFormats":[],"formats":[{"itag":18,"height":360,"mimeType":"video/mp4","url":"`+gv.URL+`/p18"}]`, 1)
 	withFakeYouTube(t, &fakeInnerTube{reply: map[string]interface{}{"VISIONOS": resp}})
 	v, err := (&youtubeProvider{}).StreamVideo(context.Background(), "vid", 0)
-	if err != nil || v != (videoStream{URL: gv.URL + "/p18", Protocol: "progressive", Height: 360}) {
+	if err != nil || !reflect.DeepEqual(v, videoStream{URL: gv.URL + "/p18", Protocol: "progressive", Height: 360, Heights: []int{360}}) {
 		t.Fatalf("%+v, %v", v, err)
 	}
 	if hls.count("/master") != 0 {
@@ -430,7 +461,7 @@ func (v *videoProvider) StreamVideo(ctx context.Context, trackID string, maxHeig
 	if trackID == "fail" {
 		return videoStream{}, fmt.Errorf("no video")
 	}
-	return videoStream{URL: "http://127.0.0.1:8730/ythls?id=" + trackID + "&h=720", Protocol: "hls", Height: 720, Live: true}, nil
+	return videoStream{URL: "http://127.0.0.1:8730/ythls?id=" + trackID + "&h=720", Protocol: "hls", Height: 720, Heights: []int{720, 480}, Live: true}, nil
 }
 
 func TestResolveVideoRoute(t *testing.T) {
@@ -444,7 +475,8 @@ func TestResolveVideoRoute(t *testing.T) {
 		return rec.Code, out
 	}
 	code, out := post("youtube", `{"trackId":"abc","maxHeight":480}`)
-	want := map[string]interface{}{"url": "http://127.0.0.1:8730/ythls?id=abc&h=720", "protocol": "hls", "height": 720.0, "live": true}
+	want := map[string]interface{}{"url": "http://127.0.0.1:8730/ythls?id=abc&h=720", "protocol": "hls", "height": 720.0,
+		"heights": []interface{}{720.0, 480.0}, "live": true}
 	if code != 200 || !reflect.DeepEqual(out, want) || vp.got != 480 {
 		t.Fatalf("%d %v (maxHeight %d)", code, out, vp.got)
 	}

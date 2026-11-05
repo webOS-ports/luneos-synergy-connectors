@@ -180,21 +180,16 @@ func hlsH264(codecs string) bool {
 	return has
 }
 
-// ytFilterHLSMaster cuts a master playlist down to the H.264 variants no taller than
-// maxHeight -- those whose CODECS name AAC too, if any do -- with the audio renditions
-// they use, and no subtitle, caption or I-frame playlists. Without a variant at or
-// under maxHeight it keeps the shortest H.264 one. It returns the playlist and the
-// variant a player would want most (the tallest, then the highest bandwidth), which
-// it lists first; an error
-// when there is no H.264 variant at all.
-func ytFilterHLSMaster(body, masterURL string, maxHeight int) (string, hlsVariant, error) {
+// hlsParseMaster splits a master playlist into its variants (with absolute URIs), its
+// #EXT-X-MEDIA lines and its other tags, leaving out I-frame playlists and session data.
+func hlsParseMaster(body, masterURL string) ([]hlsVariant, []string, []string, error) {
 	base, err := url.Parse(masterURL)
 	if err != nil {
-		return "", hlsVariant{}, err
+		return nil, nil, nil, err
 	}
 	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "#EXTM3U" {
-		return "", hlsVariant{}, fmt.Errorf("not an HLS playlist")
+		return nil, nil, nil, fmt.Errorf("not an HLS playlist")
 	}
 	var variants []hlsVariant
 	var media, other []string
@@ -234,6 +229,12 @@ func ytFilterHLSMaster(body, masterURL string, maxHeight int) (string, hlsVarian
 			other = append(other, l)
 		}
 	}
+	return variants, media, other, nil
+}
+
+// ytHLSPlayable is the variants the phone plays: the H.264 ones, and of those the ones
+// whose CODECS name AAC too, if any do. An error when there is no H.264 variant.
+func ytHLSPlayable(variants []hlsVariant) ([]hlsVariant, error) {
 	var h264, withAAC []hlsVariant
 	for _, v := range variants {
 		if hlsH264(v.codecs) {
@@ -244,10 +245,62 @@ func ytFilterHLSMaster(body, masterURL string, maxHeight int) (string, hlsVarian
 		}
 	}
 	if len(h264) == 0 {
-		return "", hlsVariant{}, fmt.Errorf("no H.264 variant in the HLS playlist")
+		return nil, fmt.Errorf("no H.264 variant in the HLS playlist")
 	}
 	if len(withAAC) > 0 {
-		h264 = withAAC
+		return withAAC, nil
+	}
+	return h264, nil
+}
+
+// ytHLSHeights is the heights a master playlist can be resolved at, each once, tallest
+// first: those of the variants ytFilterHLSMaster keeps for some maxHeight up to
+// ytHLSMaxHeight. nil when the playlist has no H.264 variant.
+func ytHLSHeights(body, masterURL string) []int {
+	variants, _, _, err := hlsParseMaster(body, masterURL)
+	if err != nil {
+		return nil
+	}
+	h264, err := ytHLSPlayable(variants)
+	if err != nil {
+		return nil
+	}
+	seen := map[int]bool{}
+	var out []int
+	low := h264[0].height
+	for _, v := range h264 {
+		if v.height < low {
+			low = v.height
+		}
+		if v.height > 0 && v.height <= ytHLSMaxHeight && !seen[v.height] {
+			seen[v.height] = true
+			out = append(out, v.height)
+		}
+	}
+	if len(out) == 0 && low > 0 {
+		// Nothing fits: every maxHeight gets the shortest variant.
+		out = []int{low}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(out)))
+	return out
+}
+
+// ytFilterHLSMaster cuts a master playlist down to the H.264 variants no taller than
+// maxHeight -- those whose CODECS name AAC too, if any do -- with the audio renditions
+// they use, and no subtitle, caption or I-frame playlists. Without a variant at or
+// under maxHeight it keeps the shortest H.264 one. It returns the playlist and the
+// variant a player would want most (the tallest, then the highest bandwidth), which
+// it lists first; an error
+// when there is no H.264 variant at all.
+func ytFilterHLSMaster(body, masterURL string, maxHeight int) (string, hlsVariant, error) {
+	variants, media, other, err := hlsParseMaster(body, masterURL)
+	if err != nil {
+		return "", hlsVariant{}, err
+	}
+	base, _ := url.Parse(masterURL)
+	h264, err := ytHLSPlayable(variants)
+	if err != nil {
+		return "", hlsVariant{}, err
 	}
 	var keep []hlsVariant
 	for _, v := range h264 {
@@ -382,7 +435,8 @@ func ytHLSProbe(ctx context.Context, playlistURL string) error {
 
 // ytResolveHLS checks a player response's HLS master for videoID (an H.264 variant no
 // taller than maxHeight whose playlist, audio rendition and first segment are served),
-// remembers it for /ythls, and returns the proxy's URL.
+// remembers it for /ythls, and returns the proxy's URL with the heights it can be
+// resolved at.
 func ytResolveHLS(ctx context.Context, videoID, master string, maxHeight int, live bool) (videoStream, error) {
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -407,7 +461,8 @@ func ytResolveHLS(ctx context.Context, videoID, master string, maxHeight int, li
 		}
 	}
 	ytHLSPut(videoID, master, live)
-	return videoStream{URL: ytHLSProxyURL(videoID, maxHeight), Protocol: "hls", Height: best.height, Live: live}, nil
+	return videoStream{URL: ytHLSProxyURL(videoID, maxHeight), Protocol: "hls", Height: best.height,
+		Heights: ytHLSHeights(body, master), Live: live}, nil
 }
 
 // ytHLSResolve is how /ythls resolves a video it has no (working) master for.

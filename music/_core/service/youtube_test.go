@@ -270,28 +270,56 @@ func TestPickFormat(t *testing.T) {
 			f(140, "audio/mp4; codecs=\"mp4a.40.2\""),
 		},
 	}
+	h := func(itag, height int) ytFormat {
+		g := f(itag, "")
+		g.Height = height
+		return g
+	}
+	both := ytStreamingData{Formats: []ytFormat{h(18, 360), h(22, 720)}}
 	cases := []struct {
 		name       string
 		st         ytStreamingData
 		kind, pref string
+		max        int
 		itag       int
 		ok         bool
 	}{
-		{"audio prefers AAC 140", st, "audio", "", 140, true},
-		{"format selector picks Opus", st, "audio", "OPUS 160", 251, true},
-		{"unknown selector label falls back", st, "audio", "FLAC", 140, true},
-		{"video takes muxed 18, not adaptive", st, "video", "", 18, true},
-		{"video prefers 22", ytStreamingData{Formats: []ytFormat{f(18, ""), f(22, "")}}, "video", "", 22, true},
-		{"video without muxed", ytStreamingData{AdaptiveFormats: st.AdaptiveFormats}, "video", "", 0, false},
-		{"any audio as last resort", ytStreamingData{AdaptiveFormats: []ytFormat{f(600, "audio/webm; codecs=\"opus\"")}}, "audio", "", 600, true},
-		{"ciphered counts", ytStreamingData{Formats: []ytFormat{{Itag: 18, SignatureCipher: "s=x"}}}, "video", "", 18, true},
-		{"no url at all does not", ytStreamingData{Formats: []ytFormat{{Itag: 18}}}, "video", "", 0, false},
+		{"audio prefers AAC 140", st, "audio", "", 0, 140, true},
+		{"format selector picks Opus", st, "audio", "OPUS 160", 0, 251, true},
+		{"unknown selector label falls back", st, "audio", "FLAC", 0, 140, true},
+		{"video takes muxed 18, not adaptive", st, "video", "", 0, 18, true},
+		{"video prefers 22", ytStreamingData{Formats: []ytFormat{f(18, ""), f(22, "")}}, "video", "", 0, 22, true},
+		{"video without muxed", ytStreamingData{AdaptiveFormats: st.AdaptiveFormats}, "video", "", 0, 0, false},
+		{"any audio as last resort", ytStreamingData{AdaptiveFormats: []ytFormat{f(600, "audio/webm; codecs=\"opus\"")}}, "audio", "", 0, 600, true},
+		{"ciphered counts", ytStreamingData{Formats: []ytFormat{{Itag: 18, SignatureCipher: "s=x"}}}, "video", "", 0, 18, true},
+		{"no url at all does not", ytStreamingData{Formats: []ytFormat{{Itag: 18}}}, "video", "", 0, 0, false},
+		{"video no taller than asked", both, "video", "", 480, 18, true},
+		{"video at the height asked", both, "video", "", 720, 22, true},
+		{"video when nothing fits: the shortest", both, "video", "", 240, 18, true},
+		{"audio ignores the height", st, "audio", "", 240, 140, true},
 	}
 	for _, c := range cases {
-		got, ok := ytPickFormat(c.st, c.kind, c.pref)
+		got, ok := ytPickFormat(c.st, c.kind, c.pref, c.max)
 		if ok != c.ok || got.Itag != c.itag {
 			t.Errorf("%s: itag %d ok %v, want %d %v", c.name, got.Itag, ok, c.itag, c.ok)
 		}
+	}
+}
+
+func TestVideoHeights(t *testing.T) {
+	st := ytStreamingData{
+		Formats: []ytFormat{
+			{Itag: 18, Height: 360, URL: "u18"},
+			{Itag: 22, Height: 720, SignatureCipher: "s=x"},
+			{Itag: 37, Height: 1080, URL: "u37"}, // not an itag the phone is given
+		},
+		AdaptiveFormats: []ytFormat{{Itag: 136, Height: 720, URL: "u136"}},
+	}
+	if got := ytVideoHeights(st); !reflect.DeepEqual(got, []int{720, 360}) {
+		t.Errorf("heights %v, want [720 360]", got)
+	}
+	if got := ytVideoHeights(ytStreamingData{Formats: []ytFormat{{Itag: 22, Height: 720}, {Itag: 18, URL: "u"}}}); got != nil {
+		t.Errorf("no link or no height: %v, want none", got)
 	}
 }
 
