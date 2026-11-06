@@ -116,7 +116,7 @@ const leaks = (r, secrets) => secrets.filter((s) => JSON.stringify(r).includes(s
 test("the service: its bus name and methods", () => {
 	const { handle } = start([]);
 	assert.strictEqual(handle.name, "com.palm.service.pigallery2");
-	assert.deepStrictEqual(handle.methods.map((m) => m.slice(1)).sort(), ["checkCredentials", "info", "listAlbums", "listPhotos", "login", "quit"]);
+	assert.deepStrictEqual(handle.methods.map((m) => m.slice(1)).sort(), ["checkCredentials", "getPhoto", "info", "listAlbums", "listPhotos", "login", "quit"]);
 	assert.strictEqual(require(path.join(SVC, "package.json")).main, "service.js");
 });
 
@@ -461,6 +461,51 @@ test("listPhotos: an open gallery hands over no headers; a folder gone has no ph
 	}
 });
 
+// --- getPhoto -------------------------------------------------------------------------------------
+
+test("getPhoto: one photo's whole picture, as listPhotos links it, with a session the server takes", async () => {
+	const { call, requests } = start(routes());
+	const r = await call("getPhoto", { accountId: "acc", aid: "Holidays/2025 Italy/Rome", pid: "Holidays/2025 Italy/Rome/colosseum #1.jpg" }, PHOTOS);
+	const base = API + "/gallery/content/Holidays/2025%20Italy/Rome/";
+	assert.deepStrictEqual(r, { returnValue: true, src_big: base + "colosseum%20%231.jpg", fileName: "colosseum #1.jpg", headers: { Cookie: COOKIE } });
+	assert.ok(!requests.some((q) => /\/gallery\/content\//.test(q.url)), "no folder listed");
+	assert.ok(requests.some((q) => /\/user\/me$/.test(q.url)), "the session checked");
+	const tiff = await call("getPhoto", { accountId: "acc", aid: "Holidays/2025 Italy/Rome", pid: "Holidays/2025 Italy/Rome/scan.tiff" }, PHOTOS);
+	assert.deepStrictEqual([tiff.src_big, tiff.fileName], [base + "scan.tiff/" + Config.THUMB_BIG, "scan.jpg"], "a TIFF: the big thumbnail, as listPhotos");
+	const top = await call("getPhoto", { accountId: "acc", aid: "/", pid: "top.jpg" }, PHOTOS);
+	assert.strictEqual(top.src_big, API + "/gallery/content/top.jpg");
+	assert.deepStrictEqual(leaks(r, [PASSWORD]), []);
+});
+
+test("getPhoto: a kept session the server has ended is replaced; an open gallery has no headers", async () => {
+	const rts = routes();
+	const me = rts[0][2];
+	const { call, requests } = start(rts);
+	await call("getPhoto", { accountId: "acc", aid: "Family", pid: "Family/a.jpg" }, PHOTOS);
+	assert.strictEqual(logins(requests).length, 1);
+	// The server ends the kept session: its next /user/me is refused once
+	let refused = false;
+	rts[0] = ["GET", /\/pgapi\/user\/me$/, (q) => { if (!refused) { refused = true; return pgError(401, 1, "Not authenticated"); } return me(q); }];
+	const r = await call("getPhoto", { accountId: "acc", aid: "Family", pid: "Family/a.jpg" }, PHOTOS);
+	assert.strictEqual(r.returnValue, true, JSON.stringify(r));
+	assert.strictEqual(logins(requests).length, 2, "signed in again");
+	const open = start(routes({ open: true }), { stored: OPEN });
+	const o = await open.call("getPhoto", { accountId: "acc", aid: "Family", pid: "Family/a.jpg" }, PHOTOS);
+	assert.strictEqual(o.returnValue, true);
+	assert.strictEqual(o.headers, undefined);
+	assert.deepStrictEqual(open.requests, [], "an open gallery: nothing to ask");
+});
+
+test("getPhoto: a pid that is not a photo of the folder is BAD_ARGS, before anything is asked", async () => {
+	const { call, requests } = start(routes());
+	for (const [aid, pid] of [["Family", "Holidays/beach.jpg"], ["Family", "Family/../x.jpg"], ["Family", "Family/"], ["Family", "/etc/passwd"],
+		["Holidays/2025 Italy", "Holidays/2025 Italy/clip.mp4"], ["/", "Family/a.jpg"], ["Family", undefined], ["..", "../a.jpg"], ["Family", 7]]) {
+		const r = await call("getPhoto", { accountId: "acc", aid, pid }, PHOTOS);
+		assert.strictEqual(r.errorCode, "BAD_ARGS", JSON.stringify([aid, pid]));
+	}
+	assert.deepStrictEqual(requests, []);
+});
+
 test("a redirect is not followed: the call fails saying so", async () => {
 	const rts = routes();
 	rts[2] = ["GET", /\/pgapi\/gallery\/content\//, () => ({ status: 302, headers: { Location: "https://elsewhere.test/" } })];
@@ -502,6 +547,8 @@ const OPS = [
 	["listAlbums", { accountId: "acc" }, PHOTOS, { minSteps: 1 + Object.keys(TREE).length }],
 	// login, the folder
 	["listPhotos", { accountId: "acc", aid: "Holidays/2025 Italy/Rome" }, PHOTOS, { minSteps: 2 }],
+	// login, me
+	["getPhoto", { accountId: "acc", aid: "Holidays/2025 Italy/Rome", pid: "Holidays/2025 Italy/Rome/scan.tiff" }, PHOTOS, { minSteps: 2 }],
 ];
 
 for (const [method, payload, caller, opts] of OPS) {

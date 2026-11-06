@@ -72,6 +72,7 @@ Taken on a Pixel 3a against a test gallery.
 | `checkCredentials` | accounts | Signs in with the stored user name and password and asks `/pgapi/user/me`. |
 | `listAlbums` | Photos service | Walks `GET /pgapi/gallery/content/<folder>` from the top: `{ aid: <folder path>, name, size: { images }, parentAid }`; the top folder is the album `"/"` ("Gallery") when it has photos itself. |
 | `listPhotos` | Photos service | A folder's photos (`pid` is the photo's path) and `headers: { Cookie }`. |
+| `getPhoto` | Photos service | `{ aid, pid }`: one photo's whole-picture link (`src_big`, as listPhotos makes it) and `headers: { Cookie }`, with the session checked against `/pgapi/user/me`; no folder is listed. The Photos service asks for it when it has only the photo's preview and the picture is opened or shared. |
 
 A folder that cannot be read fails listAlbums or listPhotos, so the Photos service keeps what it
 has instead of taking the folder as emptied; a folder that is gone (404) is just not there.

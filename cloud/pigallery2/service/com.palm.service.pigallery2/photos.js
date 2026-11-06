@@ -10,6 +10,10 @@
  *   listAlbums { accountId }      -> { albums:[{ aid, name, size:{ images }, parentAid? }] }
  *   listPhotos { accountId, aid } -> { photos:[{ pid, src_big, src_small, caption, type:"image",
  *                                     fileName, createdTime }], headers?:{ Cookie } }
+ *   getPhoto { accountId, aid, pid } -> { src_big, fileName, headers?:{ Cookie } }
+ * getPhoto is how the Photos service gets a fresh link to one photo's whole picture when it has
+ * only brought down its preview (src_small): the link from the photo's path, as listPhotos makes
+ * it, and a session that is checked to be good, without listing the folder again.
  * aid is the folder's path in the gallery ("Holidays/2025 Italy"), and "/" for the gallery's
  * top folder, which is an album (Config.ROOT_ALBUM_NAME) only when it has photos itself; the
  * folders in it are top-level albums, not its sub-albums. An album's count is its own photos;
@@ -137,6 +141,26 @@ function photoMethods({ config, adapter, resolve, CloudError, log = console }) {
 				albums.push(a);
 			}
 			return { albums };
+		} },
+
+		getPhoto: { timeoutMs: TIMEOUT_MS, handler: async (p) => {
+			const dir = folderOf(p.aid);
+			const file = typeof p.pid === "string" ? folderOf(p.pid) : null;
+			const at = file ? file.lastIndexOf("/") : -1;
+			const name = file ? file.slice(at + 1) : "";
+			if (dir === null || !file || file.slice(0, Math.max(at, 0)) !== dir || !isPhoto(config, { n: name })) {
+				throw new CloudError("BAD_ARGS", "aid: a PiGallery2 folder, pid: a photo in it");
+			}
+			const creds = await resolve(p);
+			return adapter.withSession(creds, async (cookie) => {
+				// The session the download goes with: one the server still takes (a kept one may
+				// have ended there), else withSession signs in again
+				if (cookie) { await adapter.me(creds.server, cookie); }
+				const e = toPhotoEntry(config, adapter, creds.server, dir, { n: name });
+				const r = { src_big: e.src_big, fileName: e.fileName };
+				if (cookie) { r.headers = { Cookie: cookie }; }
+				return r;
+			});
 		} },
 
 		listPhotos: { job: true, timeoutMs: TIMEOUT_MS, handler: async (p) => {
