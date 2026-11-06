@@ -9,7 +9,9 @@
 // /user/me without a session a 401 with { error:{ code:1 } } (an open gallery: 200, the user);
 // /user/login a 200 either way, { result: user } and the two session cookies, or { error:{ code:5 } };
 // /gallery/content/<dir> { result:{ directory:{ name, path, directories:[{ name, path }], media:[{ n,
-// m:{ d, s, t, a? } }] } } } (a video's m has bitRate and duration), an unknown folder a 404.
+// m:{ d, s, t, a? } }] } } } (a video's m has bitRate and duration), an unknown folder a 404. A
+// sub-folder's cache has its cover, the photo the gallery shows on it, in it or a folder below:
+// cache.cover { name, directory:{ path:"<its folder's parent>/", name:"<its folder>" } }.
 //
 // The last part fails every request of every method in turn, in each way a request can fail,
 // and checks the method still answers exactly once.
@@ -60,15 +62,28 @@ const TREE = {
 	"Holidays/2026 Alps": { dirs: [], media: [jpg("peak.png")] },
 };
 
+const parentPath = (p) => { const i = p.lastIndexOf("/"); return i < 0 ? "./" : p.slice(0, i) + "/"; };
+// The first photo in a folder or below, as a listing's cache.cover (PiGallery2 picks by date)
+function coverIn(tree, dir) {
+	const f = tree[dir];
+	if (!f) { return undefined; }
+	const m = f.media.find((e) => e.m.bitRate === undefined && !/\.(mp4|mov|mxf)$/.test(e.n));
+	if (m) { return { name: m.n, directory: { path: parentPath(dir), name: dir.split("/").pop() } }; }
+	for (const d of f.dirs) {
+		const c = coverIn(tree, dir ? dir + "/" + d : d);
+		if (c) { return c; }
+	}
+	return undefined;
+}
+
 // A folder's listing as PiGallery2 sends it: its sub-folders with path "<dir>/" ("./" at the top).
 function listing(tree, dir) {
 	const f = tree[dir];
-	const parentPath = (p) => { const i = p.lastIndexOf("/"); return i < 0 ? "./" : p.slice(0, i) + "/"; };
 	const name = dir === "" ? "." : dir.split("/").pop();
 	return { map: { camera: ["Nokia\u00002", "N9"] }, directory: { name, path: dir === "" ? "./" : parentPath(dir),
 		lastModified: 1793805832594, isPartial: false, media: f.media,
 		directories: f.dirs.map((d) => ({ name: d, path: dir === "" ? "./" : dir + "/", lastModified: 1793805832579, isPartial: true,
-			cache: { mediaCount: (tree[dir ? dir + "/" + d : d] || { media: [] }).media.length } })) } };
+			cache: { mediaCount: (tree[dir ? dir + "/" + d : d] || { media: [] }).media.length, cover: coverIn(tree, dir ? dir + "/" + d : d) } })) } };
 }
 const dirOf = (q) => decodeURIComponent(new URL(q.url).pathname.replace(/^\/pgapi\/gallery\/content\/?/, "")).replace(/\/$/, "");
 const hasSession = (q) => q.headers.Cookie === COOKIE;
@@ -274,12 +289,17 @@ test("listAlbums: every folder with photos in or below it, the folder it is in a
 	assert.strictEqual(r.returnValue, true, JSON.stringify(r));
 	const byAid = new Map(r.albums.map((a) => [a.aid, a]));
 	assert.deepStrictEqual([...byAid.keys()].sort(), ["/", "Family", "Holidays", "Holidays/2025 Italy", "Holidays/2025 Italy/Rome", "Holidays/2026 Alps"]);
-	assert.deepStrictEqual(byAid.get("/"), { aid: "/", name: Config.ROOT_ALBUM_NAME, size: { images: 1 } }, "the top folder: its own photos, no children");
-	assert.deepStrictEqual(byAid.get("Family"), { aid: "Family", name: "Family", size: { images: 2 } }, "top level: no parentAid");
-	assert.deepStrictEqual(byAid.get("Holidays"), { aid: "Holidays", name: "Holidays", size: { images: 0 } }, "only sub-albums");
-	assert.deepStrictEqual(byAid.get("Holidays/2025 Italy"), { aid: "Holidays/2025 Italy", name: "2025 Italy", size: { images: 1 }, parentAid: "Holidays" },
-		"videos, by their metadata or name, not counted");
-	assert.deepStrictEqual(byAid.get("Holidays/2025 Italy/Rome"), { aid: "Holidays/2025 Italy/Rome", name: "Rome", size: { images: 3 }, parentAid: "Holidays/2025 Italy" });
+	const thumb = (file) => API + "/gallery/content/" + file.split("/").map(encodeURIComponent).join("/") + "/" + Config.THUMB_SMALL;
+	assert.deepStrictEqual(byAid.get("/"), { aid: "/", name: Config.ROOT_ALBUM_NAME, size: { images: 1 }, cover: thumb("top.jpg") },
+		"the top folder: its own photos, no children; its first photo as its cover");
+	assert.deepStrictEqual(byAid.get("Family"), { aid: "Family", name: "Family", size: { images: 2 }, cover: thumb("Family/a.jpg") }, "top level: no parentAid");
+	assert.deepStrictEqual(byAid.get("Holidays"), { aid: "Holidays", name: "Holidays", size: { images: 0 }, cover: thumb("Holidays/2025 Italy/beach.jpg") },
+		"only sub-albums: the cover the gallery gives it, from a folder below");
+	assert.deepStrictEqual(byAid.get("Holidays/2025 Italy"), { aid: "Holidays/2025 Italy", name: "2025 Italy", size: { images: 1 }, parentAid: "Holidays",
+		cover: thumb("Holidays/2025 Italy/beach.jpg") }, "videos, by their metadata or name, not counted");
+	assert.deepStrictEqual(byAid.get("Holidays/2025 Italy/Rome"), { aid: "Holidays/2025 Italy/Rome", name: "Rome", size: { images: 3 }, parentAid: "Holidays/2025 Italy",
+		cover: thumb("Holidays/2025 Italy/Rome/colosseum #1.jpg") });
+	assert.deepStrictEqual(r.headers, { Cookie: COOKIE }, "the session the covers come down with");
 	assert.ok(!byAid.has("Empty") && !byAid.has("Empty/Deeper"), "no photos in or below: left out");
 	assert.deepStrictEqual(logins(requests).length, 1, "one session for the whole walk");
 	assert.ok(requests.filter((q) => /gallery\/content/.test(q.url)).every(hasSession));
@@ -290,7 +310,8 @@ test("listAlbums: without photos of its own, the top folder is no album; an open
 	const tree = Object.assign({}, TREE, { "": { dirs: ["Family"], media: [video("v.mp4")] } });
 	const { call, requests } = start(routes({ tree, open: true }), { stored: OPEN });
 	const r = await call("listAlbums", { accountId: "acc" }, PHOTOS);
-	assert.deepStrictEqual(r.albums, [{ aid: "Family", name: "Family", size: { images: 2 } }]);
+	assert.deepStrictEqual(r.albums, [{ aid: "Family", name: "Family", size: { images: 2 }, cover: API + "/gallery/content/Family/a.jpg/" + Config.THUMB_SMALL }]);
+	assert.strictEqual(r.headers, undefined, "no session, no headers");
 	assert.deepStrictEqual(logins(requests), []);
 	assert.ok(requests.every((q) => q.headers.Cookie === undefined));
 });
@@ -383,8 +404,31 @@ test("listAlbums: a folder that lists itself, or one twice, is walked once", asy
 	}];
 	const { call, requests } = start(rts);
 	const r = await call("listAlbums", { accountId: "acc" }, PHOTOS);
-	assert.deepStrictEqual(r.albums, [{ aid: "a", name: "a", size: { images: 1 } }]);
+	assert.deepStrictEqual(r.albums.map((a) => a.aid), ["a"]);
 	assert.strictEqual(requests.filter((q) => /gallery\/content/.test(q.url)).length, 2);
+});
+
+test("listAlbums: the gallery's cover first; one that is no photo, or no path, is not taken: the folder's own first photo is, else none", async () => {
+	const tree = { "": { dirs: ["pick", "v", "bad", "deep", "none"], media: [] }, "pick": { dirs: [], media: [jpg("first.jpg"), jpg("chosen.jpg")] },
+		"v": { dirs: [], media: [jpg("p.jpg")] }, "bad": { dirs: [], media: [jpg("q.jpg")] },
+		"deep": { dirs: [], media: [jpg("r.jpg")] }, "none": { dirs: ["inner"], media: [] }, "none/inner": { dirs: [], media: [jpg("s.jpg")] } };
+	const given = { pick: { name: "chosen.jpg", directory: { path: "./", name: "pick" } }, v: { name: "clip.mp4", directory: { path: "./", name: "v" } }, bad: { name: "x.jpg", directory: { path: "../", name: ".." } },
+		deep: { name: "a/b.jpg", directory: { path: "./", name: "deep" } }, none: null };
+	const rts = routes({ tree });
+	const list = rts[2][2];
+	rts[2] = ["GET", /\/pgapi\/gallery\/content\//, (q) => {
+		const r = list(q);
+		if (dirOf(q) === "") { r.body.result.directory.directories.forEach((d) => { d.cache.cover = given[d.name]; }); }
+		return r;
+	}];
+	const { call } = start(rts);
+	const r = await call("listAlbums", { accountId: "acc" }, PHOTOS);
+	const covers = Object.fromEntries(r.albums.map((a) => [a.aid, a.cover && new URL(a.cover).pathname.replace("/pgapi/gallery/content/", "")]));
+	assert.deepStrictEqual(covers, { pick: "pick/chosen.jpg/" + Config.THUMB_SMALL, v: "v/p.jpg/" + Config.THUMB_SMALL, bad: "bad/q.jpg/" + Config.THUMB_SMALL, deep: "deep/r.jpg/" + Config.THUMB_SMALL,
+		none: undefined, "none/inner": "none/inner/s.jpg/" + Config.THUMB_SMALL });
+	assert.strictEqual(photos.coverOf(Config, { cache: { cover: { name: "p.jpg", directory: { path: "./", name: "." } } } }), "p.jpg", "the top folder's");
+	assert.strictEqual(photos.coverOf(Config, {}), null);
+	assert.strictEqual(photos.coverOf(Config, { cache: { cover: { name: "p.jpg" } } }), null);
 });
 
 // --- sessions ---------------------------------------------------------------------------------

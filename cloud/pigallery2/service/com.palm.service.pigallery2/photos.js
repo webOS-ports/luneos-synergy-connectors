@@ -7,7 +7,8 @@
  *
  * PiGallery2 is folders. Every folder with photos in it, or in a folder below it, is an album;
  * the folder it is in is its parent:
- *   listAlbums { accountId }      -> { albums:[{ aid, name, size:{ images }, parentAid? }] }
+ *   listAlbums { accountId }      -> { albums:[{ aid, name, size:{ images }, parentAid?, cover? }],
+ *                                     headers?:{ Cookie } }
  *   listPhotos { accountId, aid } -> { photos:[{ pid, src_big, src_small, caption, type:"image",
  *                                     fileName, createdTime }], headers?:{ Cookie } }
  *   getPhoto { accountId, aid, pid } -> { src_big, fileName, headers?:{ Cookie } }
@@ -18,6 +19,9 @@
  * top folder, which is an album (Config.ROOT_ALBUM_NAME) only when it has photos itself; the
  * folders in it are top-level albums, not its sub-albums. An album's count is its own photos;
  * one with none of its own is there for its sub-albums. pid is the photo's path.
+ * cover is the link to the Config.THUMB_SMALL px thumbnail of the photo PiGallery2 shows on the
+ * folder (its cache.cover, which may be in a folder below), else of the folder's first photo:
+ * the Photos service shows it for an album whose photos it has not listed yet.
  *
  * src_big is the original where it is a type the Photos app shows (Config.ORIGINAL_EXTENSIONS),
  * else PiGallery2's Config.THUMB_BIG px thumbnail; src_small its Config.THUMB_SMALL one. The links
@@ -56,6 +60,15 @@ function isPhoto(config, m) {
 	return !config.VIDEO_EXTENSIONS.includes(extOf(m.n));
 }
 
+// A sub-folder's cover as its parent's listing gives it, cache.cover { name, directory:{ path, name } }
+// -> the photo's path, or null when it has none that is a photo.
+function coverOf(config, sub) {
+	const c = sub && sub.cache && typeof sub.cache === "object" ? sub.cache.cover : null;
+	if (!c || typeof c !== "object" || !isPhoto(config, { n: c.name }) || !c.directory || typeof c.directory !== "object") { return null; }
+	const dir = joinPath(c.directory.path, c.directory.name);
+	return dir === null ? null : (dir ? dir + "/" + c.name : c.name);
+}
+
 // A photo of folder `dir` -> the Photos service's entry.
 function toPhotoEntry(config, adapter, server, dir, m) {
 	const name = m.n;
@@ -73,13 +86,13 @@ function toPhotoEntry(config, adapter, server, dir, m) {
 
 function photoMethods({ config, adapter, resolve, CloudError, log = console }) {
 	// Every folder from the top, Config.CONCURRENCY at a time, at most Config.MAX_ALBUMS:
-	// Map path -> { name, parent, images (its own photos), children:[path] }. `progress` hears
-	// how many folders have been read; once `signal` aborts no folder more is asked for.
+	// { folders: Map path -> { name, parent, images (its own photos), children:[path], cover }, cookie }.
+	// `progress` hears how many folders have been read; once `signal` aborts no folder more is asked for.
 	async function folderTree(creds, { progress = () => {}, signal = null } = {}) {
 		return adapter.withSession(creds, async (cookie) => {
 			const folders = new Map();
 			let capped = false;
-			const queue = [{ path: "", parent: null, name: "" }];
+			const queue = [{ path: "", parent: null, name: "", cover: null }];
 			let active = 0, failure = null, read = 0;
 			await new Promise((resolveAll) => {
 				const pump = () => {
@@ -88,18 +101,20 @@ function photoMethods({ config, adapter, resolve, CloudError, log = console }) {
 					while (queue.length && active < config.CONCURRENCY) {
 						if (folders.size >= config.MAX_ALBUMS) { capped = true; queue.length = 0; break; }
 						const f = queue.shift();
-						folders.set(f.path, { name: f.name, parent: f.parent, images: 0, children: [] });
+						folders.set(f.path, { name: f.name, parent: f.parent, images: 0, children: [], cover: f.cover });
 						active++;
 						adapter.directory(creds.server, cookie, f.path).then((d) => {
 							const me = folders.get(f.path);
 							progress({ folders: ++read });
 							if (!d) { folders.delete(f.path); return; }   // gone since its parent was listed
-							me.images = (Array.isArray(d.media) ? d.media : []).filter((m) => isPhoto(config, m)).length;
+							const own = (Array.isArray(d.media) ? d.media : []).filter((m) => isPhoto(config, m));
+							me.images = own.length;
+							if (!me.cover && own.length) { me.cover = f.path ? f.path + "/" + own[0].n : own[0].n; }
 							for (const sub of Array.isArray(d.directories) ? d.directories : []) {
 								const p = sub && joinPath(sub.path, sub.name);
 								if (!p || p === f.path || folders.has(p) || queue.some((q) => q.path === p)) { continue; }
 								me.children.push(p);
-								queue.push({ path: p, parent: f.path, name: str(sub.name) || p.split("/").pop() });
+								queue.push({ path: p, parent: f.path, name: str(sub.name) || p.split("/").pop(), cover: coverOf(config, sub) });
 							}
 						}, (e) => { failure = failure || e; }).finally(() => { active--; pump(); });
 					}
@@ -112,7 +127,7 @@ function photoMethods({ config, adapter, resolve, CloudError, log = console }) {
 				throw new Error("the gallery's top folder is not there");
 			}
 			if (capped) { log.log("pigallery2: listAlbums - more than " + config.MAX_ALBUMS + " folders, the rest left out"); }
-			return folders;
+			return { folders, cookie };
 		});
 	}
 
@@ -120,7 +135,8 @@ function photoMethods({ config, adapter, resolve, CloudError, log = console }) {
 		// A job (bus.js): a large gallery takes longer than one call
 		listAlbums: { job: true, timeoutMs: TIMEOUT_MS, handler: async (p, ctx = {}) => {
 			const creds = await resolve(p);
-			const folders = await folderTree(creds, { progress: ctx.progress, signal: ctx.signal });
+			const { folders, cookie } = await folderTree(creds, { progress: ctx.progress, signal: ctx.signal });
+			const cover = (f) => (f.cover ? { cover: adapter.fileUrl(creds.server, f.cover, config.THUMB_SMALL) } : {});
 			// Photos in a folder or below it: a folder with none is left out, and so are its sub-folders.
 			const total = new Map();
 			const count = (path) => {
@@ -133,14 +149,15 @@ function photoMethods({ config, adapter, resolve, CloudError, log = console }) {
 			};
 			const albums = [];
 			const top = folders.get("");
-			if (top.images > 0) { albums.push({ aid: "/", name: config.ROOT_ALBUM_NAME, size: { images: top.images } }); }
+			if (top.images > 0) { albums.push(Object.assign({ aid: "/", name: config.ROOT_ALBUM_NAME, size: { images: top.images } }, cover(top))); }
 			for (const [path, f] of folders) {
 				if (path === "" || count(path) === 0) { continue; }
 				const a = { aid: path, name: f.name || path.split("/").pop(), size: { images: f.images } };
 				if (f.parent) { a.parentAid = f.parent; }
-				albums.push(a);
+				albums.push(Object.assign(a, cover(f)));
 			}
-			return { albums };
+			// The covers' downloads need the session, as listPhotos' do
+			return cookie ? { albums, headers: { Cookie: cookie } } : { albums };
 		} },
 
 		getPhoto: { timeoutMs: TIMEOUT_MS, handler: async (p) => {
@@ -178,4 +195,4 @@ function photoMethods({ config, adapter, resolve, CloudError, log = console }) {
 	};
 }
 
-module.exports = Object.assign(photoMethods, { isPhoto, toPhotoEntry, joinPath, folderOf, extOf });
+module.exports = Object.assign(photoMethods, { isPhoto, coverOf, toPhotoEntry, joinPath, folderOf, extOf });
