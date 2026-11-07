@@ -432,8 +432,9 @@ test("listPhotos: a folder's photos, originals or thumbnails, and the session fo
 			caption: "", type: "image", fileName: "colosseum #1.jpg", createdTime: 1430318011 },
 		{ pid: "Holidays/2025 Italy/Rome/scan.tiff", src_big: base + "scan.tiff/" + Config.THUMB_BIG, src_small: base + "scan.tiff/" + Config.THUMB_SMALL,
 			caption: "", type: "image", fileName: "scan.jpg", createdTime: 1430318011 },
-		{ pid: "Holidays/2025 Italy/Rome/raw.HEIC", src_big: base + "raw.HEIC/" + Config.THUMB_BIG, src_small: base + "raw.HEIC/" + Config.THUMB_SMALL,
-			caption: "", type: "image", fileName: "raw.jpg" },
+		// HEIC as it is: the Photos service turns it into JPEG
+		{ pid: "Holidays/2025 Italy/Rome/raw.HEIC", src_big: base + "raw.HEIC", src_small: base + "raw.HEIC/" + Config.THUMB_SMALL,
+			caption: "", type: "image", fileName: "raw.HEIC" },
 	] });
 	const fam = await call("listPhotos", { accountId: "acc", aid: "Family" }, PHOTOS);
 	assert.deepStrictEqual(fam.photos.map((p) => [p.fileName, p.caption, p.src_big.slice(API.length)]),

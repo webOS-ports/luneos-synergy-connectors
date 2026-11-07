@@ -30,14 +30,17 @@ Flickr carry it too); this connector has no upload method.
   downloads only, follows no redirect with it and keeps it nowhere. **Over plain `http://` the
   password and the session cross the network in the clear**: fine on a home LAN, not across
   the internet. Use https there.
-- **Showing WebP needs Qt's WebP image plugin** (`qtimageformats-plugins`): HEIC, AVIF, TIFF,
+- **Showing WebP needs Qt's WebP image plugin** (`qtimageformats-plugins`): AVIF, TIFF,
   SVG and the like come over as PiGallery2's WebP thumbnails, and an image without that plugin
   shows them blank.
 - **Self-signed certificates are refused** (node's own TLS checks); a server behind one needs a
   certificate the device trusts, or plain http on the LAN.
-- **HEIC, AVIF, TIFF, RAW, SVG and other non-web formats come over as PiGallery2's 1080 px
+- **AVIF, TIFF, RAW, SVG and other non-web formats come over as PiGallery2's 1080 px
   thumbnail** (WebP by default), not the original. JPEG, PNG, GIF, WebP and BMP come over as the
   original, byte for byte. A gallery without 1080 among its thumbnail sizes gives its smallest.
+- **HEIC comes over as the original** too, which the Photos service turns into JPEG with
+  libheif's `heif-dec` (app-services `com.palm.service.photos`, `lib/heif.js`). A Photos service
+  without that keeps a HEIC photo but never shows it.
 - **Photos only, read-only**: videos are left out (by their metadata, or by name); nothing is
   uploaded. A folder with no photos in it or below it is no album.
 - **Every folder** is read, 4 at a time, up to 20000 (past that the rest are left out, and logged). The walk is a job (`_cloudcore/node/jobs.js`): the Photos service asks after it until it is done, so a large gallery need not be walked within one call.

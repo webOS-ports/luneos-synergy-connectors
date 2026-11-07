@@ -27,10 +27,11 @@ var Config = {
 	// The gallery's own top folder, when it has photos itself.
 	ROOT_ALBUM_NAME: "Gallery",
 
-	// Originals of these types go to the Photos app as they are; any other image (HEIC, AVIF,
-	// TIFF, RAW, SVG) as PiGallery2's THUMB_BIG thumbnail (WebP, unless its settings say
-	// otherwise). A size its settings do not have gets its smallest.
-	ORIGINAL_EXTENSIONS: ["jpg", "jpeg", "jpe", "png", "gif", "webp", "bmp"],
+	// Originals of these types go to the Photos app as they are; any other image (AVIF, TIFF,
+	// RAW, SVG) as PiGallery2's THUMB_BIG thumbnail (WebP, unless its settings say otherwise).
+	// A size its settings do not have gets its smallest. HEIC goes as it is: the Photos service
+	// turns it into JPEG (com.palm.service.photos lib/heif.js, with libheif's heif-dec).
+	ORIGINAL_EXTENSIONS: ["jpg", "jpeg", "jpe", "png", "gif", "webp", "bmp", "heic", "heif"],
 	VIDEO_EXTENSIONS: ["mp4", "webm", "ogv", "ogg", "avi", "mkv", "mov", "wmv", "flv", "mts", "m2ts", "mpg", "3gp",
 		"m4v", "mpeg", "vob", "divx", "xvid", "ts"],
 	THUMB_BIG:   1080,
