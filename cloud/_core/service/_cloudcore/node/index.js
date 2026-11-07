@@ -18,4 +18,5 @@ module.exports = Object.assign({},
 	require("./creds.js"),
 	require("./clients.js"),
 	require("./commands.js"),
-	require("./connector.js"));
+	require("./connector.js"),
+	require("./photocopies.js"));
