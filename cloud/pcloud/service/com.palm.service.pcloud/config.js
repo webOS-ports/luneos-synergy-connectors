@@ -66,6 +66,12 @@ var Config = {
 	AUTH_APP_IDS:  ["com.palm.app.cloud-auth"],
 	FILE_APP_IDS:  ["org.webosports.app.documents", "org.webosports.app.documents-*", "com.palm.stark.files.service"],
 
+	// Photos (photos.js): previews from getthumbslinks at PREVIEW_SIZE without crop, which keeps
+	// the photo's shape inside that box (pCloud: width 16-2048, height 16-1024, each divisible
+	// by 4 or 5), PREVIEW_BATCH files a call.
+	PREVIEW_SIZE:  "1024x1024",
+	PREVIEW_BATCH: 100,
+
 	// Map a pCloud locationid (1/2) to its API host; fall back to the US default.
 	hostForLocation: function (locationid) {
 		return (String(locationid) === "2") ? Config.API_HOST_EU : Config.API_HOST_US;

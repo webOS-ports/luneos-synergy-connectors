@@ -76,7 +76,7 @@ test("the service: its bus name, and every method the old services.json had (plu
 	const { handle } = start([]);
 	assert.strictEqual(handle.name, "com.palm.service.pcloud");
 	assert.deepStrictEqual(handle.methods.map((m) => m.slice(1)).sort(), ["checkCredentials", "createFolder", "deleteItem", "deletePhoto",
-		"downloadFile", "exchangeCode", "getAuthorizeUrl", "info", "listAlbums", "listFolder", "listPhotos", "moveItem", "quit",
+		"downloadFile", "exchangeCode", "getAuthorizeUrl", "getPhoto", "info", "listAlbums", "listFolder", "listPhotos", "moveItem", "quit",
 		"upload", "uploadFile"]);
 	assert.strictEqual(require(path.join(SVC, "package.json")).main, "service.js");
 	for (const gone of ["services.json", "sources.json", "commands"]) { assert.ok(!fs.existsSync(path.join(SVC, gone)), gone); }
@@ -427,6 +427,57 @@ test("listPhotos: one getfilelink per image, asked in the folder's order, pid th
 	assert.deepStrictEqual(await start(() => ({ status: 500, body: "" })).call("listPhotos", { accountId: "acc" }, PHOTOS), { returnValue: true, photos: [] });
 });
 
+const thumbed = (e) => Object.assign({}, e, { thumb: true });
+const fileLink = (r) => ok({ hosts: ["c.example.test"], path: "/p" + new URL(r.url).searchParams.get("fileid") });
+
+test("listPhotos: previews from getthumbslinks (no crop: the shape kept) for files pCloud thumbs; the rest whole", async () => {
+	const { call, requests } = start([
+		["GET", /listfolder/, () => ok({ metadata: { contents: [thumbed(JPG), HEIC, thumbed(PNG)] } })],
+		["GET", /getthumbslinks/, () => ok({ thumbs: [
+			{ fileid: 11, result: 0, hosts: ["t1.example.test", "t2"], path: "/th11.jpg", size: "1024x768" },
+			{ fileid: 13, result: 3001, error: "Could not create thumb from the given file." }] })],
+		["GET", /getfilelink/, fileLink],
+	]);
+	const r = await call("listPhotos", { accountId: "acc", aid: 0 }, PHOTOS);
+	assert.deepStrictEqual(r.photos.map((p) => [p.pid, p.src_big, p.src_small]), [
+		[11, "https://c.example.test/p11", "https://t1.example.test/th11.jpg"],
+		[12, "https://c.example.test/p12", "https://c.example.test/p12"],
+		[13, "https://c.example.test/p13", "https://c.example.test/p13"]]);
+	assert.deepStrictEqual(asked(requests).slice(0, 2), [["listfolder", { folderid: "0" }],
+		["getthumbslinks", { fileids: "11,13", size: "1024x1024" }]]);
+	assert.ok(!("crop" in asked(requests)[1][1]));
+});
+
+test("listPhotos: getthumbslinks PREVIEW_BATCH files at a time; a batch that fails has whole pictures; what the caller has costs nothing", async () => {
+	const keep = Config.PREVIEW_BATCH;
+	Config.PREVIEW_BATCH = 2;
+	try {
+		const many = [11, 12, 13, 14, 15].map((id) => thumbed(Object.assign({}, JPG, { fileid: id, name: id + ".jpg" })));
+		const { call, requests } = start([
+			["GET", /listfolder/, () => ok({ metadata: { contents: many } })],
+			["GET", /getthumbslinks/, (r) => {
+				const ids = new URL(r.url).searchParams.get("fileids").split(",");
+				return ids.includes("14") ? { status: 500, body: "" } : ok({ thumbs: ids.map((id) => ({ fileid: Number(id), result: 0, hosts: ["t.example.test"], path: "/t" + id })) });
+			}],
+			["GET", /getfilelink/, fileLink],
+		]);
+		const r = await call("listPhotos", { accountId: "acc", aid: 0, have: ["11"] }, PHOTOS);
+		assert.deepStrictEqual(r.photos.map((p) => [p.pid, p.src_small]), [[11, undefined], [12, "https://t.example.test/t12"],
+			[13, "https://t.example.test/t13"], [14, "https://c.example.test/p14"], [15, "https://c.example.test/p15"]]);
+		assert.deepStrictEqual(r.photos[0], { pid: 11, caption: "11.jpg", type: "image", fileName: "11.jpg" });
+		assert.deepStrictEqual(asked(requests).filter((a) => a[0] !== "listfolder").map((a) => a[0] + " " + (a[1].fileids || a[1].fileid)),
+			["getthumbslinks 12,13", "getthumbslinks 14,15", "getfilelink 12", "getfilelink 13", "getfilelink 14", "getfilelink 15"]);
+	} finally { Config.PREVIEW_BATCH = keep; }
+});
+
+test("getPhoto: a fresh getfilelink for the pid; no pid or no link is an error", async () => {
+	const { call, requests } = start([["GET", /getfilelink\?.*fileid=11/, fileLink], ["GET", /getfilelink/, () => ok({ hosts: [], path: "" })]]);
+	assert.deepStrictEqual(await call("getPhoto", { accountId: "acc", aid: 0, pid: 11 }, PHOTOS), { returnValue: true, src_big: "https://c.example.test/p11" });
+	assert.deepStrictEqual(asked(requests), [["getfilelink", { fileid: "11" }]]);
+	assert.strictEqual((await call("getPhoto", { accountId: "acc" }, PHOTOS)).errorCode, "MISSING_ARGS");
+	assert.strictEqual((await call("getPhoto", { accountId: "acc", pid: 12 }, PHOTOS)).errorCode, "PCLOUD_NO_LINK");
+});
+
 test("upload (Photos): into the album's folder (the root for aid 0 or none); pid is the new fileid", async () => {
 	const { call, requests } = start([["POST", /uploadfile/, () => ok({ fileids: [90], metadata: [{ fileid: 90, name: "tmp-123.bin", size: 2000 }] })]]);
 	assert.deepStrictEqual(await call("upload", { accountId: "acc", albumId: 0, path: LOCAL }, PHOTOS), { returnValue: true, pid: "90", name: "tmp-123.bin", size: 2000 });
@@ -468,7 +519,8 @@ function happy(r) {
 	if (m === "listfolder" && p.get("nofiles")) {
 		return p.get("folderid") === "5" ? notFolder : ok({ metadata: { folderid: Number(p.get("folderid")), isfolder: true, name: "d" } });
 	}
-	if (m === "listfolder") { return ok({ metadata: { contents: [JPG] } }); }
+	if (m === "listfolder") { return ok({ metadata: { contents: [Object.assign({}, JPG, { thumb: true })] } }); }
+	if (m === "getthumbslinks") { return ok({ thumbs: [{ fileid: 11, result: 0, hosts: ["c.example.test"], path: "/t" }] }); }
 	if (m === "uploadfile") { return ok({ fileids: [9], metadata: [{ fileid: 9, name: "n", size: 1 }] }); }
 	return ok({ metadata: { fileid: 5, name: "a.jpg" } });
 }
@@ -497,7 +549,8 @@ const OPS = [
 	["upload", { accountId: "acc", path: LOCAL }, PHOTOS],
 	["deletePhoto", { accountId: "acc", pid: "5" }, PHOTOS],
 	["listAlbums", { accountId: "acc" }, PHOTOS, { tolerated: () => true }],
-	["listPhotos", { accountId: "acc" }, PHOTOS, { minSteps: 2, tolerated: () => true }],
+	["listPhotos", { accountId: "acc" }, PHOTOS, { minSteps: 3, tolerated: () => true }],
+	["getPhoto", { accountId: "acc", pid: 11 }, PHOTOS],
 ];
 
 for (const [label, payload, caller, opts = {}] of OPS) {
