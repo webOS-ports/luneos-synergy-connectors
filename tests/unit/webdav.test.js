@@ -44,11 +44,13 @@ const BASIC = "Basic " + Buffer.from("alice:" + PASSWORD, "utf8").toString("base
 // --- a WebDAV server -------------------------------------------------------------------------
 
 const xmlEsc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// The bytes the server's preview of a file is, for the asked box and aspect flag.
+const PREVIEW = (fileId, x, y, a) => Buffer.from("preview " + fileId + " " + x + "x" + y + " a=" + a);
 const asFolder = (p) => (p.endsWith("/") ? p : p + "/");
 const enc = (p) => p.split("/").map(encodeURIComponent).join("/");
 const STYLES = {
 	// Nextcloud / ownCloud (Sabre)
-	d: { open: "<d:multistatus xmlns:d=\"DAV:\" xmlns:s=\"http://sabredav.org/ns\" xmlns:oc=\"http://owncloud.org/ns\">", close: "</d:multistatus>",
+	d: { open: "<d:multistatus xmlns:d=\"DAV:\" xmlns:s=\"http://sabredav.org/ns\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">", close: "</d:multistatus>",
 		el: (n) => "d:" + n, prop: (n) => "d:" + n },
 	// Apache mod_dav: D: for the structure, lp1: for the live properties
 	apache: { open: "<D:multistatus xmlns:D=\"DAV:\" xmlns:ns0=\"DAV:\">", close: "</D:multistatus>",
@@ -60,8 +62,10 @@ const STYLES = {
 
 // files: { "/a/b.txt": size | Buffer, "/dir/": null (a folder) }. The root is always there, and
 // so is every folder a path names. opts: style, absoluteHrefs, base (the account folder's path),
-// principal (Nextcloud's user id; null: no current-user-principal), hook(req, rel) to answer instead.
-function server(files = {}, { style = "d", absoluteHrefs = false, base = BASE, principal = "alice", hook, password = PASSWORD, user = "alice" } = {}) {
+// principal (Nextcloud's user id; null: no current-user-principal), hook(req, rel) to answer instead,
+// previews ({ "/a/b.jpg": fileId }: Nextcloud's oc:fileid and nc:has-preview for those files, when a
+// PROPFIND asks for them, and GET /index.php/core/preview?fileId= answering PREVIEW(fileId, x, y, a)).
+function server(files = {}, { style = "d", absoluteHrefs = false, base = BASE, principal = "alice", hook, password = PASSWORD, user = "alice", previews = null } = {}) {
 	const store = new Map([["/", null]]);
 	const add = (p, v) => {
 		const segs = p.split("/").filter(Boolean);
@@ -75,13 +79,16 @@ function server(files = {}, { style = "d", absoluteHrefs = false, base = BASE, p
 		"<s:exception>Sabre\\DAV\\Exception</s:exception><s:message>" + xmlEsc(msg) + "</s:message></d:error>";
 	const err = (status, msg) => ({ status, body: sabreError(msg), headers: { "content-type": "application/xml" } });
 	const href = (rel) => (absoluteHrefs ? ORIGIN : "") + enc(base + rel.slice(1));
-	function entry(rel) {
+	function entry(rel, nc) {
 		const v = store.get(rel);
 		const folder = v === null;
-		const props = folder
+		// what Nextcloud says of a file, when asked: its id, and whether it has a preview
+		const ncProps = nc && !folder ? `<oc:fileid>${previews && previews[rel] ? previews[rel] : 900}</oc:fileid>` +
+			`<nc:has-preview>${previews && previews[rel] ? "true" : "false"}</nc:has-preview>` : "";
+		const props = ncProps + (folder
 			? `<${S.prop("resourcetype")}><${S.prop("collection")}/></${S.prop("resourcetype")}>`
 			: `<${S.prop("resourcetype")}/><${S.prop("getcontentlength")}>${v.length}</${S.prop("getcontentlength")}>` +
-				`<${S.prop("getcontenttype")}>${/\.jpg$/.test(rel) ? "image/jpeg" : "application/octet-stream"}</${S.prop("getcontenttype")}>`;
+				`<${S.prop("getcontenttype")}>${/\.jpg$/.test(rel) ? "image/jpeg" : "application/octet-stream"}</${S.prop("getcontenttype")}>`);
 		return `<${S.el("response")}${S.extra || ""}><${S.el("href")}>${href(rel)}</${S.el("href")}>` +
 			`<${S.el("propstat")}><${S.el("prop")}>${props}<${S.prop("getlastmodified")}>Thu, 01 Oct 2026 10:00:00 GMT</${S.prop("getlastmodified")}>` +
 			`</${S.el("prop")}><${S.el("status")}>HTTP/1.1 200 OK</${S.el("status")}></${S.el("propstat")}>` +
@@ -89,8 +96,8 @@ function server(files = {}, { style = "d", absoluteHrefs = false, base = BASE, p
 			`<${S.el("propstat")}><${S.el("prop")}><${S.prop("getcontentlength")}>999999</${S.prop("getcontentlength")}></${S.el("prop")}>` +
 			`<${S.el("status")}>HTTP/1.1 404 Not Found</${S.el("status")}></${S.el("propstat")}></${S.el("response")}>`;
 	}
-	const multi = (rels) => ({ status: 207, headers: { "content-type": "application/xml; charset=utf-8" },
-		body: "<?xml version=\"1.0\" encoding=\"utf-8\"?>" + S.open + rels.map(entry).join("") + S.close });
+	const multi = (rels, nc) => ({ status: 207, headers: { "content-type": "application/xml; charset=utf-8" },
+		body: "<?xml version=\"1.0\" encoding=\"utf-8\"?>" + S.open + rels.map((r) => entry(r, nc)).join("") + S.close });
 	const relOf = (u) => {
 		const p = decodeURIComponent(new URL(u).pathname);
 		return p.startsWith(base) ? "/" + p.slice(base.length) : (asFolder(p) === base ? "/" : null);
@@ -113,13 +120,19 @@ function server(files = {}, { style = "d", absoluteHrefs = false, base = BASE, p
 		}
 		if (!req.headers.Authorization) { return err(401, "No 'Authorization: Basic' header found"); }
 		if (!okAuth(req)) { return err(401, "Username or password was incorrect"); }
+		if (previews && u.pathname === "/index.php/core/preview" && req.method === "GET") {
+			const q = u.searchParams;
+			if (!Object.values(previews).includes(q.get("fileId"))) { return { status: 404, body: "" }; }
+			return new Response(PREVIEW(q.get("fileId"), q.get("x"), q.get("y"), q.get("a")), { status: 200 });
+		}
 		if (rel0 === null) { return { status: 404, body: "<html>not here</html>" }; }
 		const rel = rel0;
 		if (req.method === "PROPFIND") {
 			const at = find(rel);
 			if (!at) { return err(404, "File with name " + rel + " could not be located"); }
-			if (req.headers.Depth === "0" || store.get(at) !== null) { return multi([at]); }
-			return multi([at, ...children(at)]);
+			const nc = !!previews && /has-preview/.test(String(req.body || ""));
+			if (req.headers.Depth === "0" || store.get(at) !== null) { return multi([at], nc); }
+			return multi([at, ...children(at)], nc);
 		}
 		if (req.method === "GET") {
 			const v = store.get(rel);
@@ -651,6 +664,75 @@ test("webdav listPhotos: a photo that cannot be had is left out; out of time lea
 	assert.strictEqual(r.returnValue, false);
 });
 
+test("webdav listPhotos (Nextcloud): Nextcloud's preview comes down, in the photo's shape; the picture is left for getPhoto", async () => {
+	const a = JPG(1200), b = JPG(900);
+	const srv = server({ "/Photos/Trip/a.jpg": a, "/Photos/Trip/b.png": b }, { previews: { "/Photos/Trip/a.jpg": "4711" } });
+	const { call, requests, redirects } = start(srv.reply);
+	const r = await call("listPhotos", { accountId: "acc", aid: "/Photos/Trip/" }, PHOTOS);
+	assert.strictEqual(r.returnValue, true, JSON.stringify(r));
+	const pf = requests.find((q) => q.method === "PROPFIND");
+	assert.ok(/<oc:fileid\/>/.test(pf.body) && /<nc:has-preview\/>/.test(pf.body), "the PROPFIND asks for the id and the preview");
+	const gets = requests.filter((q) => q.method === "GET");
+	assert.deepStrictEqual(gets.map((q) => { const u = new URL(q.url); return u.pathname + u.search; }),
+		["/index.php/core/preview?fileId=4711&x=1024&y=1024&a=1", BASE + "Photos/Trip/b.png"],
+		"the preview of a.jpg, and b.png (no preview) whole; a.jpg itself not");
+	for (const q of gets) { assert.strictEqual(q.headers.Authorization, BASIC); }
+	assert.ok(redirects.every((m) => m === "manual" || m === "error"), "no request follows a redirect: " + redirects);
+	const [pa, pb] = r.photos;
+	assert.deepStrictEqual([pa.pid, pa.fileName, pa.temporary], ["/Photos/Trip/a.jpg", "a.jpg", true]);
+	assert.ok(fs.readFileSync(pa.src_small.slice(7)).equals(PREVIEW("4711", "1024", "1024", "1")));
+	assert.notStrictEqual(pa.src_big, pa.src_small);
+	assert.ok(pa.src_big.startsWith("file://" + Config.PHOTO_TMP_DIR + "/"));
+	assert.ok(!fs.existsSync(pa.src_big.slice(7)), "the picture is not fetched with the listing");
+	assert.strictEqual(pb.src_big, pb.src_small);
+	assert.ok(fs.readFileSync(pb.src_big.slice(7)).equals(b));
+
+	// getPhoto: the picture, to the path listPhotos named
+	const g = await call("getPhoto", { accountId: "acc", aid: "/Photos/Trip/", pid: "/Photos/Trip/a.jpg" }, PHOTOS);
+	assert.strictEqual(g.returnValue, true, JSON.stringify(g));
+	assert.deepStrictEqual([g.src_big, g.fileName, g.temporary], [pa.src_big, "a.jpg", true]);
+	assert.ok(fs.readFileSync(g.src_big.slice(7)).equals(a));
+	assert.ok(!JSON.stringify(r).includes(PASSWORD) && !JSON.stringify(g).includes(PASSWORD));
+});
+
+test("webdav listPhotos (Nextcloud): a preview that fails is the whole photo; a generic server is asked for none", async () => {
+	const a = JPG(1000);
+	const srv = server({ "/P/a.jpg": a }, { previews: { "/P/a.jpg": "12" },
+		hook: (q) => (new URL(q.url).pathname === "/index.php/core/preview" ? { status: 500, body: "" } : null) });
+	let r = await start(srv.reply).call("listPhotos", { accountId: "acc", aid: "/P/" }, PHOTOS);
+	assert.strictEqual(r.returnValue, true, JSON.stringify(r));
+	assert.strictEqual(r.photos.length, 1);
+	assert.strictEqual(r.photos[0].src_big, r.photos[0].src_small);
+	assert.ok(fs.readFileSync(r.photos[0].src_big.slice(7)).equals(a));
+
+	// flavor webdav, or a Nextcloud whose folder is not under /remote.php/: the plain PROPFIND, whole files
+	for (const stored of [Object.assign({}, CREDS, { flavor: "webdav" }),
+		Object.assign({}, CREDS, { server: ORIGIN + "/dav/", flavor: "nextcloud" })]) {
+		const base = new URL(stored.server).pathname;
+		const srv2 = server({ "/P/a.jpg": a }, { base, previews: { "/P/a.jpg": "12" } });
+		const { call, requests } = start(srv2.reply, { stored });
+		r = await call("listPhotos", { accountId: "acc", aid: "/P/" }, PHOTOS);
+		assert.strictEqual(r.returnValue, true, JSON.stringify(r));
+		assert.ok(!/has-preview/.test(String(requests.find((q) => q.method === "PROPFIND").body || "")), stored.flavor + " " + base);
+		assert.deepStrictEqual(requests.filter((q) => q.method === "GET").map(urlPath), [base + "P/a.jpg"]);
+		assert.strictEqual(r.photos[0].src_big, r.photos[0].src_small);
+	}
+});
+
+test("webdav getPhoto: needs a pid; a picture that cannot be had is an error, with no file left", async () => {
+	const srv = server({ "/P/a.jpg": 3 });
+	const { call } = start(srv.reply);
+	let r = await call("getPhoto", { accountId: "acc", aid: "/P/" }, PHOTOS);
+	assert.strictEqual(r.returnValue, false);
+	assert.strictEqual(r.errorCode, "MISSING_ARGS");
+	r = await call("getPhoto", { accountId: "acc", aid: "/P/", pid: "/P/gone.jpg" }, PHOTOS);
+	assert.strictEqual(r.returnValue, false);
+	assert.ok(r.errorCode && r.errorCode !== "CONNECTOR_EXCEPTION", JSON.stringify(r));
+	const dir = path.join(Config.PHOTO_TMP_DIR);
+	const left = fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).filter((n) => /gone/.test(n) && !/\.part$/.test(n)) : [];
+	assert.deepStrictEqual(left, []);
+});
+
 test("webdav upload (Photos): into the album, or with none into <photo folder>/Camera Uploads, made as needed", async () => {
 	const srv = server({});
 	const { call, requests } = start(srv.reply);
@@ -727,6 +809,7 @@ const OPS = [
 	["deletePhoto", { accountId: "acc", pid: "/x/a.jpg" }, PHOTOS, { tolerated: bodyless(1) }],
 	["listAlbums", { accountId: "acc" }, PHOTOS, { minSteps: 2, tolerated: () => true }],
 	["listPhotos", { accountId: "acc", aid: "/Photos/" }, PHOTOS, { tolerated: (k) => k > 1 }],
+	["getPhoto", { accountId: "acc", aid: "/Photos/", pid: "/Photos/p.jpg" }, PHOTOS, { tolerated: bodyless(1) }],
 ];
 
 for (const [label, payload, caller, opts = {}] of OPS) {

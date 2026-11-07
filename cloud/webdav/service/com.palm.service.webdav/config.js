@@ -49,6 +49,10 @@ var Config = {
 	// listPhotos stops fetching after this long and leaves the rest for the next sync, so it
 	// answers within its 300 s deadline on a slow line.
 	PHOTO_FETCH_BUDGET_MS: 240000,
+	// Nextcloud makes previews (nc:has-preview): listPhotos fetches /index.php/core/preview at
+	// PREVIEW_PX x PREVIEW_PX with a=1 (inside that box, the photo's own shape) instead of the
+	// whole file, and getPhoto the file when it is opened.
+	PREVIEW_PX:       1024,
 
 	// --- _cloudcore generic wiring (read by _cloudcore/node) ----------------------------
 	SERVICE_NAME:  "com.palm.service.webdav",
