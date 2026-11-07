@@ -44,7 +44,17 @@ var Config = {
 	AUTHORIZE_EXTRA:  "&token_access_type=offline",
 	TOKEN_SEND_SCOPE: false,
 	AUTH_APP_IDS:  ["com.palm.app.cloud-auth"],
-	FILE_APP_IDS:  ["org.webosports.app.documents", "org.webosports.app.documents-*", "com.palm.stark.files.service"]
+	FILE_APP_IDS:  ["org.webosports.app.documents", "org.webosports.app.documents-*", "com.palm.stark.files.service"],
+
+	// --- Photos (photos.js) -------------------------------------------------------------
+	// Previews: files/get_thumbnail_v2 at PREVIEW_SIZE in bestfit (inside the size or its
+	// transpose, so the photo keeps its shape), fetched to PHOTO_TMP_DIR with the token, for
+	// at most PHOTO_FETCH_BUDGET_MS a listing. Dropbox makes them of these types up to 20 MB.
+	PREVIEW_SIZE:     "w1024h768",
+	PREVIEW_RE:       /\.(jpe?g|png|tiff?|gif|webp|ppm|bmp)$/i,
+	PREVIEW_MAX_BYTES: 20 * 1024 * 1024,
+	PHOTO_TMP_DIR:    "/media/internal/.dropbox-previews",
+	PHOTO_FETCH_BUDGET_MS: 240000
 };
 
 if (typeof exports !== "undefined") { exports.Config = Config; }

@@ -85,6 +85,14 @@ function createAdapter({ config, http, errors }) {
 		// POST /files/get_temporary_link -> { metadata, link }: a URL that needs no token, ~4 h.
 		getTemporaryLink(s, p) { return rpc(s, "/files/get_temporary_link", { path: p }); },
 
+		// POST content /files/get_thumbnail_v2 { resource:{ path }, format:jpeg, size, mode:bestfit }
+		// -> the JPEG to localDest. bestfit fits the size or its transpose: the shape is kept.
+		async downloadThumbnail(s, p, size, localDest) {
+			const arg = { resource: { ".tag": "path", path: p }, format: "jpeg", size, mode: "bestfit" };
+			await s.authorized((token) => http.request({ method: "POST", url: config.CONTENT_BASE + "/files/get_thumbnail_v2",
+				bearer: token, headers: { "Dropbox-API-Arg": apiArg(arg) }, toFile: localDest }));
+			return { path: localDest };
+		},
 		// POST content /files/download; fileId is the Dropbox path. exportMime is not Dropbox's.
 		async downloadFile(s, fileId, localDest) {
 			await s.authorized((token) => http.request({ method: "POST", url: config.CONTENT_BASE + "/files/download",
