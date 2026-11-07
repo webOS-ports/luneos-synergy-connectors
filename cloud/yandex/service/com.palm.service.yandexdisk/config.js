@@ -50,6 +50,14 @@ var Config = {
 	// and only falls back to this named folder (created on device->cloud upload) otherwise.
 	PHOTO_ALBUM_NAME: "Pictures",
 
+	// Previews: the listing's preview links at PREVIEW_SIZE (XXL: 1024 px on the longest side,
+	// the photo's own shape), which need the token, so they are fetched to PHOTO_TMP_DIR here,
+	// for at most PHOTO_FETCH_BUDGET_MS a listing, and only from PREVIEW_HOST_RE hosts.
+	PREVIEW_SIZE:     "XXL",
+	PREVIEW_HOST_RE:  /(^|\.)yandex\.(ru|net|com)$/i,
+	PHOTO_TMP_DIR:    "/media/internal/.yandex-previews",
+	PHOTO_FETCH_BUDGET_MS: 240000,
+
 	// Space-separated. disk.read/write/info = files; login:email/info = account identity.
 	SCOPE:         "cloud_api:disk.read cloud_api:disk.write cloud_api:disk.info login:email login:info",
 

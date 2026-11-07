@@ -147,16 +147,18 @@ function createAdapter({ config, http, errors }) {
 		},
 
 		// GET /resources?path=&limit= -> entries, every page (&offset=) up to _embedded.total.
-		async listFolder(s, folderId) {
+		// previewSize: &preview_size= too, each entry with the preview link Yandex gives.
+		async listFolder(s, folderId, { previewSize } = {}) {
 			const p = normPath(folderId);
+			const more = previewSize ? "&preview_size=" + enc(previewSize) : "";
 			const size = config.LIST_LIMIT || 200;
 			const entries = [];
 			for (let page = 0; page < MAX_PAGES; page++) {
-				const { body } = await call(s, "GET", API + "/resources?path=" + enc(p) + "&limit=" + size +
+				const { body } = await call(s, "GET", API + "/resources?path=" + enc(p) + "&limit=" + size + more +
 					(page ? "&offset=" + (page * size) : ""));
 				const emb = (body && body._embedded) || {};
 				const items = Array.isArray(emb.items) ? emb.items : [];
-				entries.push(...items.map(entry));
+				entries.push(...items.map((it) => (previewSize && typeof it.preview === "string" ? Object.assign(entry(it), { preview: it.preview }) : entry(it))));
 				if (items.length < size || !(typeof emb.total === "number" && emb.total > entries.length)) { break; }
 			}
 			return { entries };
@@ -196,6 +198,17 @@ function createAdapter({ config, http, errors }) {
 		},
 
 		// --- Photos (photos.js, and the generic upload/deletePhoto) ----------------------------
+
+		// A preview link from a listing, fetched with the token to localDest. Only an https link on
+		// a Yandex host (Config.PREVIEW_HOST_RE) is sent the token.
+		async downloadPreview(s, url, localDest) {
+			let u = null;
+			try { u = new URL(url); } catch (e) { u = null; }
+			const hosts = config.PREVIEW_HOST_RE || /(^|\.)yandex\.(ru|net|com)$/i;
+			if (!u || u.protocol !== "https:" || !hosts.test(u.hostname)) { throw fail("YANDEX_BAD_PREVIEW", "the preview link is not on a Yandex host"); }
+			await call(s, "GET", u.href, { toFile: localDest, errorCode: "YANDEX_DOWNLOAD_FAILED" });
+			return { path: localDest };
+		},
 
 		// The signed download href of a photo, for the Photos service: { link, method }.
 		async getTemporaryLink(s, fileId) {

@@ -31,6 +31,7 @@ const enc = encodeURIComponent;
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "yandex-test-"));
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+Config.PHOTO_TMP_DIR = path.join(TMP, "previews");
 const LOCAL = path.join(TMP, "local.bin");
 const LOCAL_BYTES = crypto.randomBytes(5000);
 fs.writeFileSync(LOCAL, LOCAL_BYTES);
@@ -85,7 +86,7 @@ test("the service: its bus name, every method the old services.json had (plus qu
 	const { handle } = start([]);
 	assert.strictEqual(handle.name, "com.palm.service.yandexdisk");
 	assert.deepStrictEqual(handle.methods.map((m) => m.slice(1)).sort(), ["checkCredentials", "createFolder", "deleteItem", "deletePhoto",
-		"downloadFile", "exchangeCode", "getAuthorizeUrl", "info", "listAlbums", "listFolder", "listPhotos", "moveItem", "quit",
+		"downloadFile", "exchangeCode", "getAuthorizeUrl", "getPhoto", "info", "listAlbums", "listFolder", "listPhotos", "moveItem", "quit",
 		"upload", "uploadFile"]);
 	assert.strictEqual(require(path.join(SVC, "package.json")).main, "service.js");
 	for (const old of ["services.json", "sources.json", "commands"]) { assert.ok(!fs.existsSync(path.join(SVC, old)), old); }
@@ -457,9 +458,13 @@ test("listAlbums: no photostream, or one not there, or no disk.info: disk:/Pictu
 	assert.strictEqual((await start([], { stored: null }).call("listAlbums", { accountId: "acc" }, PHOTOS)).errorCode, "NO_STORED_CREDENTIALS");
 });
 
+const plist = (p) => `GET ${API}/resources?path=${enc(p)}&limit=200&preview_size=XXL`;
+const PREVIEW = (n) => "https://downloader.disk.yandex.ru/preview/" + n + "?size=XXL";
+const fromFile = (u) => fs.readFileSync(u.slice("file://".length));
+
 test("listPhotos: the aid as disk:/<aid>; one download href per image, asked in the folder's order; an image without one is left out", async () => {
 	const t = scripted([
-		[list("disk:/Pictures"), ok({ _embedded: { items: [jpg("disk:/Pictures/a.jpg"), res("disk:/Pictures/d.pdf", "file"), jpg("disk:/Pictures/b.jpg")], total: 3 } })],
+		[plist("disk:/Pictures"), ok({ _embedded: { items: [jpg("disk:/Pictures/a.jpg"), res("disk:/Pictures/d.pdf", "file"), jpg("disk:/Pictures/b.jpg")], total: 3 } })],
 		[`GET ${API}/resources/download?path=${enc("disk:/Pictures/a.jpg")}`, ok(link(DL))],
 		[`GET ${API}/resources/download?path=${enc("disk:/Pictures/b.jpg")}`, ok({ error: "x" }, 500)],
 	]);
@@ -480,6 +485,58 @@ test("listPhotos: the links Config.CONCURRENCY at a time, the photos in the fold
 	assert.deepStrictEqual(r.photos.map((p) => p.src_big), imgs.map((e) => "https://downloader.disk.yandex.ru/" + e.name));
 	assert.strictEqual(links.max, Config.CONCURRENCY);
 	assert.ok(Config.CONCURRENCY > 1);
+});
+
+test("listPhotos: the listed previews (XXL: the shape kept) fetched here with the token; none or a failed one: the whole picture", async () => {
+	const withPreview = (p, n) => Object.assign(jpg(p), { preview: PREVIEW(n) });
+	const { call, requests } = start([
+		["GET", /\/resources\?path=/, () => ok({ _embedded: { items: [withPreview("disk:/Pictures/a.jpg", "a"), jpg("disk:/Pictures/b.heic"),
+			withPreview("disk:/Pictures/c.jpg", "c"), Object.assign(jpg("disk:/Pictures/d.jpg"), { preview: "https://evil.example.test/p" }),
+			// a host that only begins like Yandex's, and Yandex's over plain http
+			Object.assign(jpg("disk:/Pictures/e.jpg"), { preview: "https://downloader.disk.yandex.ru.evil.test/preview/e" }),
+			Object.assign(jpg("disk:/Pictures/f.jpg"), { preview: "http://downloader.disk.yandex.ru/preview/f" })], total: 6 } })],
+		["GET", /\/preview\/c\?/, () => ok({}, 404)],
+		["GET", /\/preview\//, (q) => new Response(Buffer.from("preview " + q.url), { status: 200 })],
+		["GET", /\/resources\/download\?/, (q) => ok(link(DL + "&f=" + new URL(q.url).searchParams.get("path").split("/").pop()))],
+	]);
+	const r = await call("listPhotos", { accountId: "acc", aid: "Pictures" }, PHOTOS);
+	assert.strictEqual(r.returnValue, true, JSON.stringify(r));
+	const [a, b, c, d, e, f] = r.photos;
+	assert.strictEqual(a.src_big, DL + "&f=a.jpg");
+	assert.ok(a.src_small.startsWith("file://" + Config.PHOTO_TMP_DIR + "/") && a.temporary === true, JSON.stringify(a));
+	assert.strictEqual(fromFile(a.src_small).toString(), "preview " + PREVIEW("a"));
+	for (const p of [b, c, d, e, f]) { assert.ok(p.src_small === p.src_big && p.temporary === undefined, JSON.stringify(p)); }
+	const previews = requests.filter((q) => /preview|evil/.test(q.url) && !/resources/.test(q.url));
+	assert.deepStrictEqual(previews.map((q) => [q.url, q.headers.Authorization]), [[PREVIEW("a"), "OAuth tok"], [PREVIEW("c"), "OAuth tok"]],
+		"the token only to a Yandex host");
+	assert.strictEqual(requests[0].url, API + "/resources?path=" + enc("disk:/Pictures") + "&limit=200&preview_size=XXL");
+});
+
+test("listPhotos: what the caller has is listed without links and costs nothing; out of time is left for the next listing", async () => {
+	const routes = () => [
+		["GET", /\/resources\?path=/, () => ok({ _embedded: { items: ["a", "b"].map((n) => Object.assign(jpg("disk:/P/" + n + ".jpg"), { preview: PREVIEW(n) })), total: 2 } })],
+		["GET", /\/preview\//, () => new Response(Buffer.from("p"), { status: 200 })],
+		["GET", /\/resources\/download\?/, () => ok(link(DL))],
+	];
+	let { call, requests } = start(routes());
+	let r = await call("listPhotos", { accountId: "acc", aid: "P", have: ["disk:/P/a.jpg"] }, PHOTOS);
+	assert.deepStrictEqual(r.photos[0], { pid: "disk:/P/a.jpg", caption: "a.jpg", type: "image", fileName: "a.jpg" });
+	assert.ok(!requests.some((q) => /a\.jpg|preview\/a/.test(decodeURIComponent(q.url)) && !/resources\?path=/.test(q.url)));
+	const keep = Config.PHOTO_FETCH_BUDGET_MS;
+	Config.PHOTO_FETCH_BUDGET_MS = -1;
+	try {
+		({ call, requests } = start(routes()));
+		r = await call("listPhotos", { accountId: "acc", aid: "P", have: ["disk:/P/a.jpg"] }, PHOTOS);
+		assert.deepStrictEqual(r.photos.map((p) => p.pid), ["disk:/P/a.jpg"]);
+		assert.strictEqual(requests.length, 1);
+	} finally { Config.PHOTO_FETCH_BUDGET_MS = keep; }
+});
+
+test("getPhoto: a fresh download href for the pid; no pid is an error", async () => {
+	const { call, requests } = start([["GET", /\/resources\/download\?/, () => ok(link(DL))]]);
+	assert.deepStrictEqual(await call("getPhoto", { accountId: "acc", aid: "Pictures", pid: "disk:/Pictures/a.jpg" }, PHOTOS), { returnValue: true, src_big: DL });
+	assert.strictEqual(requests[0].url, API + "/resources/download?path=" + enc("disk:/Pictures/a.jpg"));
+	assert.strictEqual((await call("getPhoto", { accountId: "acc" }, PHOTOS)).errorCode, "MISSING_ARGS");
 });
 
 test("listPhotos: no aid is no photos and no request; the listing failing fails the call", async () => {
@@ -532,7 +589,8 @@ function happy(q) {
 	if (/fields=system_folders/.test(u)) { return ok({ system_folders: { photostream: "disk:/Camera/" } }); }
 	if (/async/.test(u) && q.method !== "GET") { return ok(link(OP), 202); }
 	if (q.method === "GET" && /&limit=0$/.test(u)) { return ok(res("disk:/m", "dir")); }
-	if (q.method === "GET") { return ok({ _embedded: { items: [jpg("disk:/Camera/a.jpg"), jpg("disk:/Camera/b.jpg")], total: 2 } }); }
+	if (/\/preview\//.test(u)) { return new Response(Buffer.from("preview"), { status: 200 }); }
+	if (q.method === "GET") { return ok({ _embedded: { items: ["a", "b"].map((n) => Object.assign(jpg("disk:/Camera/" + n + ".jpg"), { preview: PREVIEW(n) })), total: 2 } }); }
 	if (q.method === "DELETE") { return { status: 204 }; }
 	return ok(link(API + "/resources?path=x"), 201);
 }
@@ -564,7 +622,8 @@ const OPS = [
 	["upload (an album)", { accountId: "acc", albumId: "Camera", path: LOCAL }, PHOTOS, { minSteps: 2, tolerated: (k, m) => k === 2 && m === NOT_JSON }],
 	["deletePhoto", { accountId: "acc", pid: "disk:/a.jpg" }, PHOTOS, { tolerated: (k, m) => m === NOT_JSON }],
 	["listAlbums", { accountId: "acc" }, PHOTOS, { minSteps: 3, tolerated: () => true }],
-	["listPhotos", { accountId: "acc", aid: "Camera" }, PHOTOS, { minSteps: 3, tolerated: (k) => k >= 2 }],
+	["listPhotos", { accountId: "acc", aid: "Camera" }, PHOTOS, { minSteps: 5, tolerated: (k) => k >= 2 }],
+	["getPhoto", { accountId: "acc", pid: "disk:/Camera/a.jpg" }, PHOTOS],
 ];
 
 for (const [label, payload, caller, opts = {}] of OPS) {
