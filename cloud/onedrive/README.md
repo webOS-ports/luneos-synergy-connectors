@@ -23,7 +23,9 @@ service/com.palm.service.onedrive/   node service on _cloudcore/node (as Dropbox
   adapter.js       Microsoft Graph: /me/drive/{root|items/{id}}/children (every page), /content
                    (302, followed), PUT raw-body upload, conflictBehavior fail, moves by
                    parentReference (the root's real id), DELETE to the recycle bin
-  photos.js        listAlbums / listPhotos: the Camera Roll special folder as one album
+  photos.js        listAlbums / listPhotos / getPhoto: the Camera Roll special folder as one album;
+                   src_small is the item's "large" thumbnail ($expand=thumbnails, 800 px on the
+                   longest side, the shape kept), getPhoto its downloadUrl when it is opened
 account/com.palm.onedrive.json   Synergy template: customUI validator -> the generic
                                  com.palm.app.cloud-auth, DOCUMENTS + PHOTO.UPLOAD, permissions
 ```
