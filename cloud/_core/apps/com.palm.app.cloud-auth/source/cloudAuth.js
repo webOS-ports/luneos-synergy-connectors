@@ -22,6 +22,13 @@
  * events (URL starts with the redirect prefix) -- exactly what the old Atlas sign-in CARD did in
  * BrowserApp.checkOAuthRedirect. The engineOAuthRedirect() actionData path is also wired for any
  * provider that ever uses a custom (msauth-like) scheme.
+ *
+ * THE USER'S OWN CLIENT: a service whose users bring their own OAuth client (Google Drive: Google
+ * caps an unverified app with the restricted drive scope at 100 users) answers getClientInfo with
+ * userClient:true. While it has no client, this card asks for one first: the provider's steps,
+ * each with a button that opens its console page, and fields for the client id (and secret) ->
+ * setClient, then the sign-in. Everything provider-specific comes from the service (setup).
+ * A service without getClientInfo fails the call, and the card is as it always was.
  */
 
 // --- Atlas engine embed (inline OAuth2 sign-in) ------------------------------
@@ -74,8 +81,26 @@ enyo.kind({
 		// Entry view (instructions + Sign In). Hidden while the inline OAuth webview is showing.
 		{ name: "entryView", kind: "Scroller", flex: 1, components: [
 			{ className: "box-center", components: [
-				{ name: "status", className: "accounts-body-text", style: "padding:16px; line-height:1.4;",
-					content: "Tap Sign In to sign in right here. After you approve access, you'll be returned automatically." }
+				{ name: "status", className: "accounts-body-text", style: "padding:16px; line-height:1.4;", allowHtml: true,
+					content: "Tap Sign In to sign in right here. After you approve access, you'll be returned automatically." },
+				// The user's own OAuth client, asked for before the sign-in (showClientSetup).
+				{ name: "clientSetup", showing: false, components: [
+					{ name: "setupSteps" },
+					{ name: "setupAfter", className: "accounts-body-text", style: "padding:4px 16px 8px; line-height:1.4;" },
+					{ name: "clientTypeButton", kind: "Button", className: "accounts-btn", onclick: "toggleClientType" },
+					{ kind: "RowGroup", caption: "CLIENT ID", className: "accounts-group", components: [
+						{ kind: "Input", name: "clientId", spellcheck: false, autocorrect: false, autoWordComplete: false,
+						  autoCapitalize: "lowercase" }
+					]},
+					{ name: "secretGroup", kind: "RowGroup", caption: "CLIENT SECRET", className: "accounts-group", components: [
+						{ kind: "Input", name: "clientSecret", spellcheck: false, autocorrect: false, autoWordComplete: false,
+						  autoCapitalize: "none" }
+					]}
+				]},
+				{ name: "errorBox", showing: false, className: "error-box", style: "padding:8px 16px;", components: [
+					{ name: "errorMessage", className: "enyo-text-error" }
+				]},
+				{ name: "changeClientButton", kind: "Button", showing: false, className: "accounts-btn", onclick: "changeClient" }
 			]}
 		]},
 		// Inline OAuth2 sign-in view. The Atlas-routed WebView is created lazily in performSignIn().
@@ -130,13 +155,196 @@ enyo.kind({
 		this.log("cloud-auth: launched for " + ((this.params.template && this.params.template.templateId) || "(no template)") +
 			(this.params.account ? ", an existing account" : ""));
 		this.log("cloud-auth: serviceUri=" + (this.serviceUri || "(none)"));
+		this.displayName = tmpl.loc_name || "";
+		if (this.serviceUri) {
+			this.$.svc.call({}, { method: "getClientInfo", onSuccess: "clientInfo", onFailure: "noClientInfo" });
+		}
+	},
+
+	// --- the user's own OAuth client -------------------------------------------
+	clientInfo: function (inSender, r) {
+		if (!r || !r.userClient || this.done) { return; }
+		this._client = r;
+		this._setup = r.setup || {};
+		if (!r.configured) { this.showClientSetup(); return; }
+		this.showClientSummary();
+	},
+
+	// A service that does not take a client of the user's (all but Google Drive): as before.
+	noClientInfo: function () {},
+
+	showClientSummary: function () {
+		var r = this._client || {};
+		this.$.changeClientButton.setCaption(r.source === "device" ? "Use a Different Client" : "Use a Client of Your Own");
+		this.$.changeClientButton.setShowing(true);
+		if (r.source === "device" && r.clientId) {
+			this.setStatus("Signs in through your own client " + this.shortId(r.clientId) +
+				". Tap Sign In; you'll be returned here automatically.");
+		}
+	},
+
+	// The start of a client id, enough to tell two apart: "123456789-abcd…".
+	shortId: function (id) {
+		id = String(id || "");
+		var cut = id.indexOf(".");
+		var head = cut > 0 ? id.substring(0, cut) : id;
+		return head.length > 16 ? head.substring(0, 16) + "\u2026" : head;
+	},
+
+	clientTypes: function () { return (this._client && this._client.types) || []; },
+
+	clientType: function () {
+		var types = this.clientTypes(), i;
+		for (i = 0; i < types.length; i++) { if (types[i].name === this._clientType) { return types[i]; } }
+		return types[0] || { name: undefined, secret: false };
+	},
+
+	showClientSetup: function () {
+		var setup = this._setup || {}, steps = setup.steps || [], i;
+		this._setupMode = true;
+		if (!this._clientType) { this._clientType = (this.clientType() || {}).name; }
+		this.setStatus(this.escape(setup.intro || "Sign-in needs an OAuth client of your own:"));
+		if (!this._stepsBuilt) {
+			this._stepsBuilt = true;
+			for (i = 0; i < steps.length; i++) {
+				this.$.setupSteps.createComponent({ className: "accounts-body-text", style: "padding:4px 16px; line-height:1.4;",
+					content: (i + 1) + ". " + (steps[i].text || "") }, { owner: this });
+				if (steps[i].url) {
+					this.$.setupSteps.createComponent({ kind: "Button", caption: steps[i].button || "Open",
+						className: "accounts-btn", stepIndex: i, onclick: "openStep" }, { owner: this });
+				}
+			}
+			this.$.setupSteps.render();
+		}
+		this.$.setupAfter.setContent(setup.after || "");
+		this.$.clientId.setHint(setup.idHint || "");
+		this.$.clientSecret.setHint(setup.secretHint || "");
+		var c = this._client || {};
+		this.$.clientId.setValue(c.source === "device" ? (c.clientId || "") : "");
+		this.$.clientSecret.setValue("");
+		this.showClientType();
+		this.$.changeClientButton.setShowing(false);
+		this.$.clientSetup.setShowing(true);
+		this.$.signInButton.setCaption("Save and Sign In");
+		this.$.signInButton.setDisabled(false);
+	},
+
+	// The type the client is made as (Google: Desktop app, or iOS with no secret).
+	showClientType: function () {
+		var types = this.clientTypes(), t = this.clientType(), other = null, i;
+		for (i = 0; i < types.length; i++) { if (types[i].name !== t.name) { other = types[i]; break; } }
+		this.$.secretGroup.setShowing(!!t.secret);
+		this.$.clientTypeButton.setShowing(!!other);
+		if (other) { this.$.clientTypeButton.setCaption("My client is " + (other.label || other.name) + " instead"); }
+	},
+
+	toggleClientType: function () {
+		var types = this.clientTypes(), t = this.clientType(), i;
+		for (i = 0; i < types.length; i++) {
+			if (types[i].name !== t.name) { this._clientType = types[i].name; break; }
+		}
+		this.showClientType();
+	},
+
+	changeClient: function () {
+		this.showError("");
+		this.showClientSetup();
+	},
+
+	// A console page, in a window of its own for as long as the user needs. Only where no secret
+	// is shown there can the window be closed by itself on the new client's page (the client id
+	// in its address): Google shows a Desktop client's secret once, on the page it would close.
+	openStep: function (inSender) {
+		var step = ((this._setup || {}).steps || [])[inSender.stepIndex];
+		if (!step || !step.url) { return; }
+		var pattern = (this._setup || {}).clientPagePattern;
+		var watch = !this.clientType().secret && pattern && inSender.stepIndex === ((this._setup.steps || []).length - 1);
+		if (this._consoleWindow) { try { this._consoleWindow.close(); } catch (e) {} this._consoleWindow = null; }
+		if (watch && window.OAuthWindow && !window.OAuthWindow.hasPluginWebView()) {
+			var self = this;
+			this._consoleWindow = window.OAuthWindow.open({
+				url: step.url, name: "clientConsole", timeoutMs: 30 * 60000, redirectPattern: pattern,
+				onRedirect: function (u) { self._consoleWindow = null; self.takeClientPage(u, pattern); },
+				onError: function () { self._consoleWindow = null; }
+			});
+			return;
+		}
+		try { this._consoleWindow = window.open(step.url, "clientConsole"); } catch (e2) { this._consoleWindow = null; }
+	},
+
+	// The client id from the address of its console page: filled in, and with no secret to
+	// give, saved and signed in with at once.
+	takeClientPage: function (u, pattern) {
+		var m = null;
+		try { m = new RegExp("^(?:" + pattern + ")", "i").exec(u || ""); } catch (e) { m = null; }
+		if (!m || !m[1]) { return; }
+		this.$.clientId.setValue(m[1].toLowerCase());
+		if (!this.clientType().secret) { this.saveClient(); }
+	},
+
+	saveClient: function () {
+		var t = this.clientType();
+		var args = { clientId: this.trim(this.$.clientId.getValue()), clientType: t.name };
+		if (t.secret) { args.clientSecret = this.trim(this.$.clientSecret.getValue()); }
+		this.showError("");
+		this.$.signInButton.setDisabled(true);
+		this.$.svc.call(args, { method: "setClient", onSuccess: "clientSaved", onFailure: "clientRefused" });
+	},
+
+	clientSaved: function (inSender, r) {
+		if (this._consoleWindow) { try { this._consoleWindow.close(); } catch (e) {} this._consoleWindow = null; }
+		this._client = r || this._client;
+		this._setupMode = false;
+		this.$.clientSetup.setShowing(false);
+		this.$.clientSecret.setValue("");
+		this.$.signInButton.setCaption("Sign In");
+		this.showClientSummary();
+		this.$.signInButton.setDisabled(false);
+		this.performSignIn();
+	},
+
+	clientRefused: function (inSender, r) {
+		var code = r && r.errorCode;
+		this.$.signInButton.setDisabled(false);
+		this.showError(code === "BAD_CLIENT_ID" ? "That is not a client ID. Copy the whole of it, ending in its domain." :
+			code === "BAD_CLIENT_SECRET" ? "That is not the client's secret. Copy it from where the client was made." :
+			"The client could not be kept: " + ((r && (r.errorText || r.errorCode)) || "no answer"));
+	},
+
+	// Google answers a bad client on its own page (invalid_client, redirect_uri_mismatch), and
+	// the window is then closed by hand: say where to look.
+	clientHint: function () {
+		if (!this._client || !this._client.userClient) { return ""; }
+		return " If the sign-in page showed an error, check the client ID and its type, or use a different client.";
+	},
+
+	showError: function (msg) {
+		this.$.errorMessage.setContent(msg || "");
+		this.$.errorBox.setShowing(!!msg);
+	},
+
+	trim: function (v) { return String(v === undefined || v === null ? "" : v).replace(/^\s+|\s+$/g, ""); },
+
+	escape: function (v) {
+		return String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 	},
 
 	setStatus: function (t) { this.$.status.setContent(t); },
 
+	// A redirect no WAM prefix watch takes (an app's own scheme with a single slash, as Google's
+	// iOS clients' com.googleusercontent.apps.<id>:/oauthredirect) is watched as a pattern: the
+	// prefix, its "." taken literally and anything else special escaped.
+	redirectPatternFor: function (prefix) {
+		if (!prefix || !window.OAuthWindow || window.OAuthWindow.watchable(prefix)) { return undefined; }
+		var p = prefix.replace(/[.]/g, "[.]").replace(/[*+?^${}()|\\]/g, "\\$&");
+		return window.OAuthWindow.patternFits(p) ? p : undefined;
+	},
+
 	// Step 1: get the authorize URL (+ PKCE verifier) from the (derived) service.
 	performSignIn: function () {
 		if (this.done) { return; }
+		if (this._setupMode) { this.saveClient(); return; }
+		this.showError("");
 		if (!this.serviceUri) { this.finish({ returnValue: false, errorCode: "NO_SERVICE" }); return; }
 		this.$.signInButton.setDisabled(true);
 		this.setStatus("Opening sign-in…");
@@ -156,9 +364,11 @@ enyo.kind({
 		// Hold the PKCE verifier across the whole web login: the service that made it gets
 		// idle-killed during sign-in, so exchangeCode must be given it explicitly.
 		this._codeVerifier = inResponse.codeVerifier;
+		// The client the code is for (user clients): exchangeCode refuses it should that change.
+		this._signInClientId = inResponse.clientId;
 		// Redirect prefix to watch for = the redirect_uri embedded in the authorize URL (per-provider).
 		var m = inResponse.url.match(/[?&]redirect_uri=([^&]+)/);
-		this.redirectPrefix = m ? decodeURIComponent(m[1]) : "http://localhost/oauth2callback";
+		this.redirectPrefix = inResponse.redirectUri || (m ? decodeURIComponent(m[1]) : "http://localhost/oauth2callback");
 		this.log("cloud-auth: startEmbeddedAuth authUrl=" + (this._authUrl || "").substring(0, 100) +
 			" | redirectPrefix=" + this.redirectPrefix);
 
@@ -179,6 +389,7 @@ enyo.kind({
 				url: this._authUrl,
 				name: "cloudSignIn",
 				redirectPrefix: this.redirectPrefix,
+				redirectPattern: this.redirectPatternFor(this.redirectPrefix),
 				timeoutMs: 240000,
 				onRedirect: function (url) { lune.checkOAuthRedirect(url); },
 				onError: function (msg) { lune.abortOAuth(msg); }
@@ -310,7 +521,7 @@ enyo.kind({
 		this.$.oauthBox.hide();
 		this.$.entryView.show();
 		this.$.signInButton.setDisabled(false);
-		this.setStatus(msg || "");
+		this.setStatus(this.escape((msg || "") + (msg ? this.clientHint() : "")));
 	},
 
 	destroyOAuthWeb: function () {
@@ -336,6 +547,7 @@ enyo.kind({
 		this.$.entryView.show();
 		this.setStatus("Signing in…");
 		var payload = { code: code, codeVerifier: this._codeVerifier };
+		if (this._signInClientId) { payload.clientId = this._signInClientId; }
 		// Forward the region hints only when the redirect carried them (pCloud); other providers
 		// never set these, so their exchangeCode call is unchanged.
 		if (this.capturedHostname)   { payload.hostname   = this.capturedHostname; }
@@ -357,6 +569,16 @@ enyo.kind({
 	},
 
 	exchangeFailure: function (inSender, inResponse) {
+		// The user's own client: a wrong secret or a client Google will not take is theirs to
+		// fix here, so the card stays, with the reason, rather than ending the sign-in.
+		if (this._client && this._client.userClient && !this.done) {
+			this.$.signInButton.setDisabled(false);
+			this.setStatus("");
+			this.showError("Google did not take the sign-in (" + ((inResponse && (inResponse.errorText || inResponse.errorCode)) ||
+				"no answer") + "). Check the client's secret and type, or use a different client.");
+			this.showClientSummary();
+			return;
+		}
 		this.finish({ returnValue: false, errorCode: "EXCHANGE_FAILED", detail: inResponse });
 	},
 
@@ -369,6 +591,7 @@ enyo.kind({
 		if (this.done) { return; }
 		this.clearOAuthTimers();
 		this.destroyOAuthWeb();
+		if (this._consoleWindow) { try { this._consoleWindow.close(); } catch (e) {} this._consoleWindow = null; }
 		this.finish({});   // empty result => cancelled
 	},
 

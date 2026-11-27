@@ -12,7 +12,7 @@
  * directory with a package.json, then calls the module's run(appId). Nothing starts on require,
  * so a test can require the service and start() it on a stand-in bus and fetch.
  *
- * deps, for the methods factory: { config, http, adapter, oauth, store, log, withAccount, call }.
+ * deps, for the methods factory: { config, http, adapter, oauth, store, clients, log, withAccount, call }.
  * oauth is null for a connector whose Config has no TOKEN_URL (or that passes oauth:false).
  */
 "use strict";
@@ -22,6 +22,7 @@ const { createBus } = require("./bus.js");
 const { createHttp } = require("./http.js");
 const { createOAuth } = require("./oauth.js");
 const { createAccountStore } = require("./creds.js");
+const { createClientStore } = require("./clients.js");
 const { createCommands, createAccountRunner } = require("./commands.js");
 
 function connector(spec) {
@@ -30,20 +31,23 @@ function connector(spec) {
 
 	// A new instance on `palmbus` each time (a test starts many); run() starts the one.
 	// timeouts: { timeoutMs, idleTimeoutMs } for http.js, jobOptions the listings' job clocks
-	// (jobs.js): tests shorten them.
-	function start({ palmbus, fetch, exit, idleMs, log = console, random, timeouts = {}, jobOptions } = {}) {
+	// (jobs.js): tests shorten them. clientDir: where a user's own OAuth client is kept
+	// (clients.js), Config.CLIENT_DIR or /media/cryptofs/<service> by default.
+	function start({ palmbus, fetch, exit, idleMs, log = console, random, timeouts = {}, jobOptions, clientDir } = {}) {
 		const bus = createBus({ palmbus, name: config.SERVICE_NAME, exit, idleMs, log, jobOptions });
 		const http = createHttp(Object.assign({ fetch, errorCode: spec.errorCode, describe: spec.describe }, timeouts));
-		const oauth = (spec.oauth === false || !config.TOKEN_URL) ? null : createOAuth({ config, http, random });
+		const clients = createClientStore({ config, log,
+			dir: clientDir || config.CLIENT_DIR || ("/media/cryptofs/" + config.SERVICE_NAME) });
+		const oauth = (spec.oauth === false || !config.TOKEN_URL) ? null : createOAuth({ config, http, random, clients });
 		const adapter = spec.adapter({ config, http, errors });
 		const store = createAccountStore({ call: bus.call, log });
-		const deps = { config, http, adapter, oauth, store, log, call: bus.call,
+		const deps = { config, http, adapter, oauth, store, clients, log, call: bus.call,
 			withAccount: createAccountRunner({ store, oauth }) };
-		const methods = Object.assign(createCommands({ config, adapter, store, oauth }),
+		const methods = Object.assign(createCommands({ config, adapter, store, oauth, clients }),
 			spec.methods ? spec.methods(deps) : {});
 		bus.serve(methods);
 		log.log(config.SERVICE_NAME + ": up (" + Object.keys(methods).length + " methods, node " + process.version + ")");
-		return { bus, methods, adapter, oauth, http, store };
+		return { bus, methods, adapter, oauth, http, store, clients };
 	}
 
 	function run() {

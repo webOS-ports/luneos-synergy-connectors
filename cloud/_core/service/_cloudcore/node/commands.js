@@ -8,7 +8,7 @@
  * ../commands/*.js, which the not yet ported connectors still run:
  *
  *   getAuthorizeUrl  { state? }                      -> { url, codeVerifier }               open
- *   exchangeCode     { code, codeVerifier }          -> { username, alias, credentials:{common} } open
+ *   exchangeCode     { code, codeVerifier, clientId? } -> { username, alias, credentials:{common} } open
  *   checkCredentials { credentials:{common} }        -> { renewedCredentials, username, displayName } open
  *   listFolder       { accountId|credentials, folderId|path }        -> { renewedCredentials, entries }
  *   downloadFile     { .., fileId|path|dropboxPath, localPath, exportMime? } -> { renewedCredentials, path }
@@ -35,6 +35,15 @@
  *   createFolder(s, parent, name) -> { entry };  moveItem(s, item, toFolder|null, name|null) -> { entry }
  *   deleteItem(s, item) -> {};  deletePhoto(s, pid);  ensureAlbumFolder(s, albumName) -> folder locator
  * A method the adapter does not have answers NOT_SUPPORTED.
+ *
+ * A connector whose users bring their own OAuth client (Config.USER_CLIENT, see clients.js) has
+ * three methods more, for its sign-in (cloud-auth), open as getAuthorizeUrl is:
+ *   getClientInfo    {}                                     -> clients.info(): never the secret
+ *   setClient        { clientId, clientSecret?, clientType? } -> getClientInfo's reply
+ *   clearClient      {}                                     -> getClientInfo's reply
+ * Its getAuthorizeUrl also answers clientId and redirectUri, and NO_CLIENT while there is none;
+ * exchangeCode, given that clientId, refuses with CLIENT_CHANGED if the client changed since,
+ * and keeps the client in the account's credentials (clientId, clientType, clientSecret).
  */
 "use strict";
 
@@ -77,7 +86,7 @@ function createAccountRunner({ store, oauth }) {
 	};
 }
 
-function createCommands({ config, adapter, store, oauth }) {
+function createCommands({ config, adapter, store, oauth, clients = null }) {
 	const withAccount = createAccountRunner({ store, oauth });
 	const FILE = config.FILE_APP_IDS || [];
 	const who = config.DISPLAY_NAME || "This service";
@@ -97,9 +106,16 @@ function createCommands({ config, adapter, store, oauth }) {
 		exchangeCode: { timeoutMs: TIMEOUTS.account, handler: async (p) => {
 			needOAuth();
 			if (!p.code) { throw new CloudError("MISSING_CODE", "need code"); }
-			const t = await oauth.exchangeCode(p.code, p.codeVerifier);
-			let common = { accessToken: t.accessToken, refreshToken: t.refreshToken,
-				expiresAt: (typeof t.expiresIn === "number" && isFinite(t.expiresIn)) ? Date.now() + t.expiresIn * 1000 : null };
+			// undefined: the oauth's own (Config's) client, as before user clients.
+			const client = oauth.userClient ? oauth.client() : undefined;
+			// The code was issued to the client getAuthorizeUrl named; another one cannot spend it.
+			if (client && p.clientId && p.clientId !== client.id) {
+				throw new CloudError("CLIENT_CHANGED", "the OAuth client changed during the sign-in; sign in again");
+			}
+			const t = await oauth.exchangeCode(p.code, p.codeVerifier, client);
+			let common = Object.assign({ accessToken: t.accessToken, refreshToken: t.refreshToken,
+				expiresAt: (typeof t.expiresIn === "number" && isFinite(t.expiresIn)) ? Date.now() + t.expiresIn * 1000 : null },
+			client && clients ? clients.credsFields(client) : {});
 			let u = {};
 			if (has("getAccountInfo")) {
 				const s = new Session(common, { refresh: oauth.refresh });
@@ -211,6 +227,14 @@ function createCommands({ config, adapter, store, oauth }) {
 			return { pid: String(pid) };
 		} },
 	};
+
+	if (clients && clients.userClient) {
+		Object.assign(methods, {
+			getClientInfo: { timeoutMs: TIMEOUTS.auth, handler: async () => clients.info() },
+			setClient: { timeoutMs: TIMEOUTS.auth, handler: async (p) => { clients.set(p); return clients.info(); } },
+			clearClient: { timeoutMs: TIMEOUTS.auth, handler: async () => { clients.clear(); return clients.info(); } },
+		});
+	}
 	return methods;
 }
 

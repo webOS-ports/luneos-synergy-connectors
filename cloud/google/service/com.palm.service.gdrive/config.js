@@ -2,24 +2,27 @@
  * connector. DOCUMENTS-only: Google Photos is NOT reachable headlessly (see
  * ../../recon/google-drive.md), so there is no PHOTO.UPLOAD provider here.
  *
- * IMPORTANT - this is a PERSONAL / <=100-user, UNVERIFIED build by necessity:
+ * Why each user brings their own OAuth client:
  *   - Browsing arbitrary Drive folders needs the RESTRICTED `drive` scope. An unverified
  *     app shows a "this app hasn't been verified" screen and is capped at 100 users for
  *     life. Public distribution would need Google's CASA/app verification.
  *   - Google's "Desktop app" client type STILL requires a client_secret on the token
- *     exchange (it treats it as non-confidential). So unlike Dropbox/Box/OneDrive this
- *     connector DOES ship a secret. Keep PKCE on too (Desktop supports both).
- *   - Keep the OAuth consent screen "In production" (NOT "Testing") or external refresh
- *     tokens are revoked every 7 days.
- *
- * REGISTER at https://console.cloud.google.com/ -> OAuth consent screen (External, In
- * production) + Credentials -> OAuth client ID -> "Desktop app". Add scope .../auth/drive
- * and the redirect URI below.
+ *     exchange (it treats it as non-confidential), so the user gives it with the client id.
+ *     PKCE stays on too (Desktop supports both). An iOS-type client has no secret.
+ *   - The app must be published ("In production", not "Testing"), or Google revokes its
+ *     refresh tokens every 7 days.
+ * The sign-in (cloud-auth) walks the user through making the client: USER_CLIENT.setup.
  */
-/* The OAuth app's credentials are not kept here. The build fills the PLACEHOLDER_GDRIVE_*
- * values in from the builder's own configuration (meta-luneos cloud-synergy-connector.inc);
- * a package built without them cannot sign in.
+/* The OAuth client: the user's own, given in the sign-in (USER_CLIENT below, kept by
+ * _cloudcore/node/clients.js), as the Spotify sign-in takes the user's own developer app. One
+ * client cannot serve every LuneOS user: Google caps an unverified app with the restricted drive
+ * scope at 100 users, for life. A builder can still fill the PLACEHOLDER_GDRIVE_* values in
+ * (meta-luneos cloud-synergy-connector.inc); that client is then used until the user gives one.
  * A plain file the build patches (sed on the PLACEHOLDER_ lines), read with require(). */
+
+// Google's client ids: <project number>-<letters and digits>.apps.googleusercontent.com.
+var GOOGLE_CLIENT_ID = /^[0-9]+-[0-9a-z]+\.apps\.googleusercontent\.com$/;
+var LOOPBACK_REDIRECT = "http://localhost/gdrive/oauth2callback";
 var Config = {
 	// Not used by the service, which speaks HTTPS through node's own fetch (_cloudcore/node/
 	// http.js). The on-device harness (tests/suites/cloud.py tls_reachable) still runs this curl
@@ -33,7 +36,7 @@ var Config = {
 	// non-confidential by Google; it ships in the package. _cloudcore/node/oauth.js sends it
 	// once the build has replaced the PLACEHOLDER sentinel.
 	CLIENT_SECRET: "PLACEHOLDER_GDRIVE_CLIENT_SECRET",
-	REDIRECT_URI:  "http://localhost/gdrive/oauth2callback",
+	REDIRECT_URI:  LOOPBACK_REDIRECT,
 
 	// OAuth2
 	AUTHORIZE_URL: "https://accounts.google.com/o/oauth2/v2/auth",
@@ -59,7 +62,52 @@ var Config = {
 	// FILE_APP_IDS: the callers of the file methods (_cloudcore/node/commands.js). AUTH_APP_IDS
 	// is kept for reference: getAuthorizeUrl is open (see commands.js).
 	AUTH_APP_IDS:  ["com.palm.app.cloud-auth"],
-	FILE_APP_IDS:  ["org.webosports.app.documents", "org.webosports.app.documents-*", "com.palm.stark.files.service"]
+	FILE_APP_IDS:  ["org.webosports.app.documents", "org.webosports.app.documents-*", "com.palm.stark.files.service"],
+
+	// --- the user's own OAuth client (_cloudcore/node/clients.js) -----------------------
+	USER_CLIENT: {
+		types: {
+			// What Google's docs give a native app: a loopback redirect, which needs no
+			// registering, and a secret Google shows once, when the client is made.
+			desktop: { label: "Desktop app", secret: true,
+				redirectUri: function () { return LOOPBACK_REDIRECT; }, fixedRedirectUri: LOOPBACK_REDIRECT },
+			// No secret: the redirect is the client id turned around, which WAM catches
+			// where the engine aborts the load. Not yet tried against Google from LuneOS.
+			ios: { label: "iOS (no secret)", secret: false,
+				redirectUri: function (id) {
+					return "com.googleusercontent.apps." + id.replace(/\.apps\.googleusercontent\.com$/, "") + ":/oauthredirect";
+				} }
+		},
+		idPattern: GOOGLE_CLIENT_ID,
+		// GOCSPX-... since 2022, 24 characters before; letters, digits, "-" and "_" either way.
+		secretPattern: /^[A-Za-z0-9_-]{16,100}$/,
+		// For the sign-in (cloud-auth), which knows nothing of Google.
+		setup: {
+			intro: "Google lets one unverified app be used by 100 people only, so Google Drive signs in " +
+				"through a client of your own. It is free and takes a few minutes, here or on a computer, " +
+				"signed in to Google:",
+			steps: [
+				{ text: "Make a project (any name).", button: "New Project",
+					url: "https://console.cloud.google.com/projectcreate" },
+				{ text: "Enable the Google Drive API in it.", button: "Drive API",
+					url: "https://console.cloud.google.com/apis/library/drive.googleapis.com" },
+				{ text: "Set up the sign-in screen: an app name and your e-mail address, audience External.",
+					button: "Branding", url: "https://console.cloud.google.com/auth/branding" },
+				{ text: "Under Audience, tap Publish app. Left in Testing, Google signs you out every 7 days.",
+					button: "Audience", url: "https://console.cloud.google.com/auth/audience" },
+				{ text: "Create a client of type Desktop app and copy its client ID and secret below. " +
+					"Google shows the secret only now; a lost one is replaced by adding a new secret to the client.",
+					button: "New Client", url: "https://console.cloud.google.com/auth/clients/create" }
+			],
+			after: "Google then warns that it hasn't verified the app: it is yours, so tap Advanced and go on to it.",
+			idHint: "123456789-abc....apps.googleusercontent.com",
+			secretHint: "GOCSPX-...",
+			// The console's page of a client names its id; a sign-in window that reaches it can
+			// hand the id over (only for a client with no secret: closing the window there would
+			// lose a secret Google shows once). No commas, white space or "=" (window features).
+			clientPagePattern: "https://console[.]cloud[.]google[.]com/auth/clients/([0-9]+-[0-9a-z]+[.]apps[.]googleusercontent[.]com)"
+		}
+	}
 };
 
 if (typeof exports !== "undefined") { exports.Config = Config; }
