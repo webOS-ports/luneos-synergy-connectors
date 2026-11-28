@@ -51,6 +51,17 @@ var Config = {
 	// ".../auth/drive.readonly" for a lower-risk read-only build (breaks upload).
 	SCOPE:         "https://www.googleapis.com/auth/drive",
 
+	// --- EXPERIMENTAL cookie-session sign-in (cookieMode.js) ----------------------------
+	// When true, Google Drive signs in by reading the user's own WAM Google session cookies
+	// (the login window's jar, off disk) and calling Google's internal first-party Drive
+	// endpoints, instead of a registered OAuth client. No Google Cloud project, no client id -
+	// so it works where the OAuth path's PLACEHOLDER client leaves an empty login. Read-only
+	// (list + download); undocumented endpoints + ToS grey area, so it stays an opt-in flag.
+	// Flip to false to restore the committed OAuth path above. See cookieMode.js.
+	COOKIE_SESSION: true,
+	COOKIE_STORE:   "/var/lib/wam/Default/Cookies",   // the WAM profile's cookie db (one Default partition)
+	COOKIE_HOST:    ".google.com",
+
 	// --- _cloudcore generic wiring (read by _cloudcore/node) ----------------------------
 	SERVICE_NAME:  "com.palm.service.gdrive",
 	DISPLAY_NAME:  "Google Drive",          // exchangeCode username fallback

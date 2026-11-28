@@ -7,7 +7,7 @@
 		"loc_48x48": "images/gdrive-48x48.png"
 	},
 
-	"__comment": "OAuth2 replaces the dead username/password validator. customUI hosts the consent webview (like com.palm.eas / com.palm.skype); it loads OAuth2.buildAuthorizeUrl(), captures ?code= from the redirect to Config.REDIRECT_URI, then calls exchangeCode which returns the stored token credentials. DOCUMENTS-only: Google Photos is not reachable headlessly, so there is no PHOTO.UPLOAD provider.",
+	"__comment": "customUI hosts the sign-in (like com.palm.eas / com.palm.skype). Two paths, chosen by the service's getAuthorizeUrl reply: (1) OAuth2 (committed) - buildAuthorizeUrl, capture ?code= from the redirect to Config.REDIRECT_URI, exchangeCode -> token credentials; (2) EXPERIMENTAL cookie session (Config.COOKIE_SESSION, on by default) - getAuthorizeUrl answers { cookieSignIn, url, successPrefix }, cloud-auth opens a plain Google login and, on the post-login redirect to successPrefix, calls confirmSession (no code) which reads the WAM cookie jar. The validator address stays exchangeCode: cloud-auth derives the service URI from it and calls confirmSession on that service in cookie mode. DOCUMENTS-only; no PHOTO.UPLOAD provider.",
 	"validator": {
 		"customUI": { "appId": "com.palm.app.cloud-auth", "name": "oauth.html" },
 		"address":  "palm://com.palm.service.gdrive/exchangeCode"

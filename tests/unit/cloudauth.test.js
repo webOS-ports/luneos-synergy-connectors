@@ -268,3 +268,49 @@ test("an http(s) redirect is no pattern; the escaping takes every special charac
 	assert.strictEqual(card.redirectPatternFor("a.b+c:/x?y"), "a[.]b\\+c:/x\\?y");
 	assert.strictEqual(card.redirectPatternFor("a:/x=y"), undefined, "a pattern window features cannot carry");
 });
+
+// --- EXPERIMENTAL cookie sign-in (Google Drive COOKIE_SESSION) ---------------------------------
+test("cookie sign-in: userClient false skips the client setup, and a plain Google login opens", () => {
+	const { card, calls, opened } = load({ answers: {
+		getClientInfo: { returnValue: true, userClient: false },
+		getAuthorizeUrl: { returnValue: true, cookieSignIn: true,
+			url: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fdrive.google.com%2F",
+			successPrefix: "https://drive.google.com/" },
+	} });
+	// No OAuth-client setup UI for a service that is not userClient.
+	assert.notStrictEqual(card.$.clientSetup.showing, true);
+	assert.strictEqual(card._setupMode, undefined);
+	card.performSignIn();
+	assert.deepStrictEqual(calls.map((c) => c.method), ["getClientInfo", "getAuthorizeUrl"]);
+	// A top-level Google login window, watching the post-login redirect to drive.google.com.
+	assert.strictEqual(opened.length, 1);
+	assert.match(opened[0].url, /accounts\.google\.com\/ServiceLogin/);
+	assert.match(opened[0].features, /"redirectPrefix":"https:\/\/drive\.google\.com\/"/);
+	assert.strictEqual(card._cookieMode, true);
+});
+
+test("cookie sign-in: reaching the success prefix calls confirmSession (no code) and returns its creds", () => {
+	const { card, calls, fire } = load({ answers: {
+		getClientInfo: { returnValue: true, userClient: false },
+		getAuthorizeUrl: { returnValue: true, cookieSignIn: true,
+			url: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fdrive.google.com%2F",
+			successPrefix: "https://drive.google.com/" },
+		confirmSession: { returnValue: true, username: "me@gmail.com", alias: "Me",
+			credentials: { common: { mode: "cookie", authUser: 0, email: "me@gmail.com" } } },
+	} });
+	card.performSignIn();
+	fire("watching");
+	// Google finishes login and redirects to the continue target: that IS success in cookie mode.
+	fire("redirect", "https://drive.google.com/drive/my-drive");
+	const names = calls.map((c) => c.method);
+	assert.deepStrictEqual(names, ["getClientInfo", "getAuthorizeUrl", "confirmSession"]);
+	assert.ok(names.indexOf("exchangeCode") < 0, "no code exchange in cookie mode");
+	const cs = calls.find((c) => c.method === "confirmSession");
+	assert.deepStrictEqual(cs.args, {}, "confirmSession takes no code");
+	// The account is created with the cookie creds + the template tag.
+	assert.strictEqual(card.$.xresult.sent.length, 1);
+	const sent = card.$.xresult.sent[0];
+	assert.strictEqual(sent.username, "me@gmail.com");
+	assert.deepStrictEqual(sent.credentials.common, { mode: "cookie", authUser: 0, email: "me@gmail.com" });
+	assert.strictEqual(sent.templateId, "com.palm.gdrive");
+});

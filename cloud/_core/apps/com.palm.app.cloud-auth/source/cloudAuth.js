@@ -357,6 +357,11 @@ enyo.kind({
 
 	// Step 2: navigate the inline Atlas WebView to the authorize URL (atlas-simple viewport).
 	startEmbeddedAuth: function (inSender, inResponse) {
+		// EXPERIMENTAL cookie sign-in (Google Drive COOKIE_SESSION): the service answers
+		// getAuthorizeUrl with { cookieSignIn, url, successPrefix } instead of an OAuth authorize
+		// URL. Open a plain Google login; reaching successPrefix (post-login redirect) means signed
+		// in, and the session is confirmed server-side (confirmSession) - there is no ?code=.
+		if (inResponse && inResponse.cookieSignIn) { this.startCookieAuth(inResponse); return; }
 		if (!inResponse || !inResponse.url) { this.svcFailure(inSender, inResponse); return; }
 		this.oauthDone = false;
 		this._oauthLoaded = false;
@@ -426,6 +431,45 @@ enyo.kind({
 		this._oauthDeadline = window.setTimeout(function () { self.oauthTimeout(); }, 240000);
 	},
 
+	// EXPERIMENTAL cookie sign-in: open a plain Google login in a WAM window and watch for the
+	// post-login redirect to successPrefix (e.g. https://drive.google.com/). The session cookies
+	// are set in the WAM store during login; the service reads them (confirmSession). No ?code=.
+	startCookieAuth: function (r) {
+		this.oauthDone = false;
+		this._cookieMode = true;
+		this._authUrl = r.url;
+		this.redirectPrefix = r.successPrefix || "https://drive.google.com/";
+		this.log("cloud-auth: cookie sign-in, successPrefix=" + this.redirectPrefix);
+		this.$.entryView.hide();
+		this.$.oauthBox.show();
+		this.$.oauthStatus.setContent("Sign in to Google in the window that just opened. " +
+			"You'll be returned here automatically.");
+		if (window.OAuthWindow && !window.OAuthWindow.hasPluginWebView()) {
+			var self = this;
+			this._oauthWindow = window.OAuthWindow.open({
+				url: this._authUrl,
+				name: "cloudSignIn",
+				redirectPrefix: this.redirectPrefix,
+				redirectPattern: this.redirectPatternFor(this.redirectPrefix),
+				timeoutMs: 300000,
+				onRedirect: function (url) { self.checkOAuthRedirect(url); },
+				onError: function (msg) { self.abortOAuth(msg); }
+			});
+			return;
+		}
+		// Cookie sign-in needs the LuneOS window engine (no inline plugin webview path for it).
+		this.abortOAuth("Cookie sign-in needs the LuneOS window engine.");
+	},
+
+	// Step 3b (cookie mode): the login window reached successPrefix -> ask the service to read the
+	// WAM cookie jar and confirm the Drive session, then return its credentials to Accounts.
+	confirmCookieSession: function () {
+		this.$.oauthBox.hide();
+		this.$.entryView.show();
+		this.setStatus("Checking your Google Drive…");
+		this.$.svc.call({}, { method: "confirmSession", onSuccess: "exchangeSuccess", onFailure: "exchangeFailure" });
+	},
+
 	clearOAuthLoadTimer: function () {
 		if (this._oauthLoadTimer) { window.clearTimeout(this._oauthLoadTimer); this._oauthLoadTimer = null; }
 	},
@@ -482,6 +526,15 @@ enyo.kind({
 	checkOAuthRedirect: function (url) {
 		if (this.oauthDone || this.done || !url) { return; }
 		if (url.indexOf(this.redirectPrefix) !== 0) { return; }   // not the redirect target
+		// Cookie mode: reaching the prefix (the post-login page) IS success - there is no code to
+		// exchange; the session lives in the WAM cookie store, which the service reads.
+		if (this._cookieMode) {
+			this.oauthDone = true;
+			this.clearOAuthTimers();
+			var lune = this;
+			window.setTimeout(function () { lune.destroyOAuthWeb(); lune.confirmCookieSession(); }, 0);
+			return;
+		}
 		var err = this.queryParam(url, "error");
 		var code = this.queryParam(url, "code");
 		if (!err && !code) { return; }   // redirect target but no result yet
