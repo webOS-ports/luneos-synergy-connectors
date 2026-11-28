@@ -11,6 +11,7 @@
 	"splashicon": "icon.png",
 	"noWindow": true,
 	"uiRevision": 2,
+	"trustLevel": "trusted",
 	"requiredMemory": 32,
 	"requiredPermissions": ["accountsservice.management", "accountsservice.operation", "networkconnection.query"]
 }
