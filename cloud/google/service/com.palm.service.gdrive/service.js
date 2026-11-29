@@ -20,15 +20,29 @@ const installed = path.join(__dirname, "../_cloudcore/node");
 const core = require(fs.existsSync(installed) ? installed : path.join(__dirname, "../../../_core/service/_cloudcore/node"));
 
 const adapter = require("./adapter.js");
+const Config = require("./config.js").Config;
+// Experimental cookie-session sign-in (see cookieMode.js); only loaded/used when COOKIE_SESSION.
+const cookieMode = require("./cookieMode.js");
 
 const notForDrive = (m) => ({ handler: async () => { throw core.notSupported("Google Drive has no " + m + " (DOCUMENTS only)"); } });
 
 const service = core.connector({
-	config: require("./config.js").Config,
+	config: Config,
 	errorCode: adapter.ERROR,
 	describe: adapter.describe,
 	adapter,
-	methods: () => ({ upload: notForDrive("upload"), deletePhoto: notForDrive("deletePhoto") }),
+	// upload/deletePhoto: DOCUMENTS-only, always refused. The sign-in path is chosen by Config:
+	//   DEVICE_CODE   - the generic core (commands.js) answers getAuthorizeUrl with a device code and
+	//                   adds pollDeviceAuth; nothing is added here, and the Drive API file methods
+	//                   (adapter.js) are the standard OAuth ones.
+	//   COOKIE_SESSION- the cookie-mode methods (getAuthorizeUrl/confirmSession/checkCredentials/
+	//                   listFolder/downloadFile + refused writes) are Object.assign'd over them.
+	// They both replace getAuthorizeUrl, so only one is on; device-code wins if both are set.
+	methods: (deps) => {
+		const extra = { upload: notForDrive("upload"), deletePhoto: notForDrive("deletePhoto") };
+		if (Config.COOKIE_SESSION && !Config.DEVICE_CODE) { Object.assign(extra, cookieMode.createCookieMode(deps)); }
+		return extra;
+	},
 });
 
 module.exports = service;

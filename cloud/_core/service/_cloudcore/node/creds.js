@@ -81,7 +81,8 @@ class Session {
 		} catch (e) {
 			if (!(e && e.status === 401) || !this._refresh || !this.creds.refreshToken) { throw e; }
 		}
-		const t = await this._refresh(this.creds.refreshToken);
+		// The credentials go along: a user client's account names the client its tokens are for.
+		const t = await this._refresh(this.creds.refreshToken, this.creds);
 		this.creds = renewedFrom(this.creds, t);
 		this.renewed = this.creds;
 		return fn(this.creds.accessToken, this.creds);

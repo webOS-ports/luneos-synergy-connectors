@@ -20,6 +20,16 @@ const { fakePalmbus, fakeFetch, ask, json } = require("./lib/fakes.js");
 const SVC = path.join(__dirname, "../../cloud/google/service/com.palm.service.gdrive");
 const service = require(SVC);   // through package.json "main", as the launcher does
 const Config = require(path.join(SVC, "config.js")).Config;
+// As a build that fills the placeholder in (GDRIVE_CLIENT_ID): the image's client, which signs in
+// until the user gives one of their own. The tests of the user's client are further down.
+const IMAGE_ID = "1000-imageclient.apps.googleusercontent.com";
+Config.CLIENT_ID = IMAGE_ID;
+// This suite is the loopback OAuth path (authorize URL + code exchange). The default sign-in is now
+// device-code (DEVICE_CODE) and the cookie-session mode is covered elsewhere (gdrive-cookie.test.js);
+// force both off here so the generic authorize-URL/exchangeCode commands are the ones under test.
+// The device-code path has its own suite (gdrive-device.test.js).
+Config.COOKIE_SESSION = false;
+Config.DEVICE_CODE = false;
 const API = "https://www.googleapis.com/drive/v3";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3";
 const FIELDS = "id%2Cname%2CmimeType%2Csize%2CmodifiedTime";
@@ -50,7 +60,8 @@ const docEntry = { id: "D1", type: "file", name: "Plan", modified: "2026-10-19T1
 
 // The service on a stand-in bus. Accounts: readCredentials gives `stored`, writeCredentials is
 // recorded. -> { handle, requests, written, call(method, payload, caller) }
-function start(routes, { stored = STORED, onCall, timeouts } = {}) {
+// clientDir: where the user's own client is kept, a new empty one unless given.
+function start(routes, { stored = STORED, onCall, timeouts, clientDir = fs.mkdtempSync(path.join(TMP, "client-")) } = {}) {
 	const f = fakeFetch(routes);
 	const written = [];
 	const pb = fakePalmbus({ onCall: onCall || ((uri, args) => {
@@ -58,9 +69,9 @@ function start(routes, { stored = STORED, onCall, timeouts } = {}) {
 		if (/writeCredentials$/.test(uri)) { written.push(args); return { returnValue: true }; }
 		return { returnValue: false, errorCode: -1, errorText: "Unknown service" };
 	}) });
-	const s = service.start({ palmbus: pb, fetch: f.fetch, idleMs: 0, exit: () => {}, log: { log() {}, error() {} }, timeouts });
+	const s = service.start({ palmbus: pb, fetch: f.fetch, idleMs: 0, exit: () => {}, log: { log() {}, error() {} }, timeouts, clientDir });
 	const handle = pb.handles[0];
-	return { s, handle, requests: f.requests, written,
+	return { s, handle, requests: f.requests, written, clientDir,
 		call: (method, payload, caller = DOCS) => ask(handle, method, payload, caller) };
 }
 const body = (r) => JSON.parse(r.body);
@@ -70,8 +81,9 @@ const line = (r) => r.method + " " + r.url;
 test("the service: its bus name, and the methods of the old services.json (plus quit, info, and two that refuse)", () => {
 	const { handle } = start([]);
 	assert.strictEqual(handle.name, "com.palm.service.gdrive");
-	assert.deepStrictEqual(handle.methods.map((m) => m.slice(1)).sort(), ["checkCredentials", "createFolder", "deleteItem", "deletePhoto",
-		"downloadFile", "exchangeCode", "getAuthorizeUrl", "info", "listFolder", "moveItem", "quit", "upload", "uploadFile"]);
+	assert.deepStrictEqual(handle.methods.map((m) => m.slice(1)).sort(), ["checkCredentials", "clearClient", "createFolder", "deleteItem",
+		"deletePhoto", "downloadFile", "exchangeCode", "getAuthorizeUrl", "getClientInfo", "info", "listFolder", "moveItem", "quit",
+		"setClient", "upload", "uploadFile"]);
 	assert.strictEqual(require(path.join(SVC, "package.json")).main, "service.js");
 	for (const f of ["services.json", "sources.json", "commands"]) { assert.ok(!fs.existsSync(path.join(SVC, f)), f); }
 });
@@ -533,3 +545,149 @@ test("the Accounts service failing or not answering is one error reply", async (
 	const broken = start([], { onCall: () => "not json" });
 	assert.strictEqual((await broken.call("deleteItem", { accountId: "acc", fileId: "A1" })).errorCode, "BUS_BAD_REPLY");
 });
+
+// --- the user's own OAuth client (USER_CLIENT, _cloudcore/node/clients.js) -------------------
+
+const USER_ID = "424242-usersown0client.apps.googleusercontent.com";
+const USER_SECRET = "GOCSPX-unit-test-not-a-real-one";
+const IOS_ID = "777-iosclient.apps.googleusercontent.com";
+const TOKEN_OK = () => ({ status: 200, body: { access_token: "AT", refresh_token: "RT", expires_in: 3599 } });
+const ABOUT_OK = () => ({ status: 200, body: { user: { emailAddress: "u@example.test", displayName: "U" } } });
+
+// Run fn with the image's client a placeholder, as in a build that has none.
+async function withoutImageClient(fn) {
+	const old = Config.CLIENT_ID;
+	Config.CLIENT_ID = "PLACEHOLDER_GDRIVE_CLIENT_ID";
+	try { return await fn(); } finally { Config.CLIENT_ID = old; }
+}
+
+test("no client at all: getClientInfo says so and gives the setup, the sign-in answers NO_CLIENT without a request", () => withoutImageClient(async () => {
+	const { call, requests } = start([["POST", /./, TOKEN_OK]]);
+	const info = await call("getClientInfo", {}, {});
+	assert.strictEqual(info.returnValue, true);
+	assert.strictEqual(info.userClient, true);
+	assert.strictEqual(info.configured, false);
+	assert.strictEqual(info.source, null);
+	assert.deepStrictEqual(info.types.map((t) => [t.name, t.secret, t.redirectUri]),
+		[["desktop", true, "http://localhost/gdrive/oauth2callback"], ["ios", false, null]]);
+	assert.ok(info.setup.steps.length >= 4 && info.setup.steps.every((s) => /^https:\/\/console\.cloud\.google\.com\//.test(s.url)));
+	assert.strictEqual((await call("getAuthorizeUrl", {}, {})).errorCode, "NO_CLIENT");
+	assert.strictEqual((await call("exchangeCode", { code: "C", codeVerifier: "V" }, ACCOUNTS)).errorCode, "NO_CLIENT");
+	assert.strictEqual(requests.length, 0);
+}));
+
+test("setClient refuses what is no Google client, and keeps nothing", async () => {
+	const { call, clientDir } = start([]);
+	for (const [args, code] of [
+		[{ clientId: "abc", clientSecret: USER_SECRET }, "BAD_CLIENT_ID"],
+		[{ clientId: USER_ID + ".evil", clientSecret: USER_SECRET }, "BAD_CLIENT_ID"],
+		[{ clientId: USER_ID }, "BAD_CLIENT_SECRET"],
+		[{ clientId: USER_ID, clientSecret: "short" }, "BAD_CLIENT_SECRET"],
+		[{ clientId: USER_ID, clientSecret: "has spaces in it, many" }, "BAD_CLIENT_SECRET"],
+		[{ clientId: USER_ID, clientType: "web" }, "BAD_CLIENT"],
+		[{ clientId: USER_ID, clientType: "__proto__" }, "BAD_CLIENT"],
+		[{}, "BAD_CLIENT_ID"],
+	]) {
+		assert.strictEqual((await call("setClient", args, {})).errorCode, code, JSON.stringify(args));
+	}
+	assert.deepStrictEqual(fs.readdirSync(clientDir), []);
+	assert.strictEqual((await call("getClientInfo", {}, {})).source, "image");
+});
+
+test("a Desktop client: kept 0600, never answered back, and the sign-in goes through it with its secret", async () => {
+	const dir = path.join(fs.mkdtempSync(path.join(TMP, "client-")), "sub");
+	const { call, requests } = start([["POST", /token$/, TOKEN_OK], ["GET", /about/, ABOUT_OK]], { clientDir: dir });
+	// Pasted from the console, with white space about it.
+	const set = await call("setClient", { clientId: " " + USER_ID + "\n", clientSecret: "\t" + USER_SECRET + " ", clientType: "desktop" }, {});
+	assert.strictEqual(set.returnValue, true);
+	assert.deepStrictEqual([set.configured, set.source, set.clientId, set.clientType, set.redirectUri],
+		[true, "device", USER_ID, "desktop", "http://localhost/gdrive/oauth2callback"]);
+	assert.ok(!JSON.stringify(set).includes(USER_SECRET), "the secret is not answered");
+	const file = path.join(dir, "oauth-client.json");
+	assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+	assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o700);
+	assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, "utf8")), { clientId: USER_ID, clientSecret: USER_SECRET, clientType: "desktop" });
+
+	const a = await call("getAuthorizeUrl", {}, {});
+	assert.strictEqual(new URL(a.url).searchParams.get("client_id"), USER_ID);
+	assert.strictEqual(new URL(a.url).searchParams.get("redirect_uri"), "http://localhost/gdrive/oauth2callback");
+	assert.strictEqual(a.clientId, USER_ID);
+	assert.strictEqual(a.redirectUri, "http://localhost/gdrive/oauth2callback");
+
+	const r = await call("exchangeCode", { code: "C", codeVerifier: "V", clientId: USER_ID }, ACCOUNTS);
+	assert.strictEqual(r.username, "u@example.test");
+	assert.deepStrictEqual(form(requests[0]), { client_id: USER_ID, client_secret: USER_SECRET, grant_type: "authorization_code",
+		code: "C", redirect_uri: "http://localhost/gdrive/oauth2callback", code_verifier: "V" });
+	const c = r.credentials.common;
+	assert.deepStrictEqual([c.clientId, c.clientSecret, c.clientType], [USER_ID, USER_SECRET, "desktop"]);
+});
+
+test("an iOS client: no secret, the redirect is the client id turned around, and none is sent", async () => {
+	const { call, requests } = start([["POST", /token$/, TOKEN_OK], ["GET", /about/, ABOUT_OK]]);
+	assert.strictEqual((await call("setClient", { clientId: IOS_ID, clientType: "ios", clientSecret: "ignored-for-ios-0000" }, {})).clientType, "ios");
+	const a = await call("getAuthorizeUrl", {}, {});
+	assert.strictEqual(a.redirectUri, "com.googleusercontent.apps.777-iosclient:/oauthredirect");
+	assert.strictEqual(new URL(a.url).searchParams.get("redirect_uri"), a.redirectUri);
+	const r = await call("exchangeCode", { code: "C", codeVerifier: "V" }, ACCOUNTS);
+	assert.deepStrictEqual(form(requests[0]), { client_id: IOS_ID, grant_type: "authorization_code", code: "C",
+		redirect_uri: "com.googleusercontent.apps.777-iosclient:/oauthredirect", code_verifier: "V" });
+	assert.deepStrictEqual(r.credentials.common.clientId, IOS_ID);
+	assert.ok(!("clientSecret" in r.credentials.common));
+});
+
+test("exchangeCode refuses a code got through another client than the one now set, before any request", async () => {
+	const { call, requests } = start([["POST", /./, TOKEN_OK]]);
+	await call("setClient", { clientId: USER_ID, clientSecret: USER_SECRET }, {});
+	const r = await call("exchangeCode", { code: "C", codeVerifier: "V", clientId: IOS_ID }, ACCOUNTS);
+	assert.strictEqual(r.errorCode, "CLIENT_CHANGED");
+	assert.strictEqual(requests.length, 0);
+});
+
+test("a refresh goes to the client the account's tokens came from, whatever the device has now", async () => {
+	const { call, requests, written } = start([
+		["GET", /\/files\?/, () => ({ status: 401 }), { once: true }],
+		["POST", /token$/, () => ({ status: 200, body: { access_token: "AT2", expires_in: 60 } })],
+		["GET", /\/files\?/, () => ({ status: 200, body: { files: [] } })],
+	], { stored: Object.assign({}, STORED, { clientId: USER_ID, clientSecret: USER_SECRET, clientType: "desktop" }) });
+	await call("setClient", { clientId: IOS_ID, clientType: "ios" }, {});   // changed after that account signed in
+	assert.strictEqual((await call("listFolder", { accountId: "acc" })).returnValue, true);
+	const f = form(requests[1]);
+	assert.deepStrictEqual([f.grant_type, f.client_id, f.client_secret], ["refresh_token", USER_ID, USER_SECRET]);
+	// The renewed credentials still name their client.
+	assert.deepStrictEqual([written[0].credentials.clientId, written[0].credentials.clientSecret], [USER_ID, USER_SECRET]);
+	assert.strictEqual(written[0].credentials.accessToken, "AT2");
+});
+
+test("an account from before (no client in its credentials) refreshes with the image's client", async () => {
+	const { call, requests } = start([
+		["GET", /\/files\?/, () => ({ status: 401 }), { once: true }],
+		["POST", /token$/, () => ({ status: 200, body: { access_token: "AT2", expires_in: 60 } })],
+		["GET", /\/files\?/, () => ({ status: 200, body: { files: [] } })],
+	]);
+	await call("setClient", { clientId: USER_ID, clientSecret: USER_SECRET }, {});
+	await call("listFolder", { accountId: "acc" });
+	assert.strictEqual(form(requests[1]).client_id, IMAGE_ID);
+	assert.ok(!("client_secret" in form(requests[1])));
+});
+
+test("the device's client goes before the image's; clearClient goes back to it, or to none", async () => {
+	const { call, clientDir } = start([]);
+	assert.strictEqual((await call("getClientInfo", {}, {})).clientId, IMAGE_ID);
+	await call("setClient", { clientId: USER_ID, clientSecret: USER_SECRET }, {});
+	assert.strictEqual(new URL((await call("getAuthorizeUrl", {}, {})).url).searchParams.get("client_id"), USER_ID);
+	const back = await call("clearClient", {}, {});
+	assert.deepStrictEqual([back.source, back.clientId], ["image", IMAGE_ID]);
+	assert.deepStrictEqual(fs.readdirSync(clientDir), []);
+	assert.strictEqual((await call("clearClient", {}, {})).returnValue, true, "clearing twice is no error");
+	await withoutImageClient(async () => { assert.strictEqual((await call("getClientInfo", {}, {})).configured, false); });
+});
+
+test("a damaged client file is no client, not a crash", () => withoutImageClient(async () => {
+	for (const text of ["{", "null", "[]", JSON.stringify({ clientId: "x" }), JSON.stringify({ clientId: USER_ID, clientType: "desktop" })]) {
+		const dir = fs.mkdtempSync(path.join(TMP, "client-"));
+		fs.writeFileSync(path.join(dir, "oauth-client.json"), text);
+		const { call } = start([], { clientDir: dir });
+		assert.strictEqual((await call("getClientInfo", {}, {})).configured, false, text);
+		assert.strictEqual((await call("getAuthorizeUrl", {}, {})).errorCode, "NO_CLIENT", text);
+	}
+}));

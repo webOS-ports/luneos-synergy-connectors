@@ -15,5 +15,6 @@ module.exports = Object.assign({},
 	require("./http.js"),
 	require("./oauth.js"),
 	require("./creds.js"),
+	require("./clients.js"),
 	require("./commands.js"),
 	require("./connector.js"));
