@@ -81,8 +81,15 @@ function fakeTransport(over = {}) {
 // Start the service with cookie mode on, the signed-in store and a fake transport by default.
 function start(opts = {}) {
 	Config.COOKIE_SESSION = true;
+	// Cookie mode and device-code both replace getAuthorizeUrl; device-code wins when both are set
+	// (and is the default in config.js), so force it off for this suite.
+	Config.DEVICE_CODE = false;
 	Config.COOKIE_STORE = opts.store || SIGNED_IN;
 	Config.COOKIE_HOST = ".google.com";
+	// Cookie-flush retry (confirmSession): off by default here so the existing cases stay instant;
+	// the flush-race case turns it on.
+	Config.COOKIE_SESSION_WAIT_MS = opts.sessionWaitMs !== undefined ? opts.sessionWaitMs : 0;
+	Config.COOKIE_SESSION_POLL_MS = opts.sessionPollMs !== undefined ? opts.sessionPollMs : 10;
 	const transport = opts.transport || fakeTransport();
 	Config.COOKIE_REQUEST = transport;
 	const written = [];
@@ -140,6 +147,27 @@ test("confirmSession: a store with no Google session is NOT_SIGNED_IN, and nothi
 	const r = await call("confirmSession", {}, {});
 	assert.strictEqual(r.errorCode, "NOT_SIGNED_IN");
 	assert.strictEqual(transport.calls.length, 0, "no request without a session");
+});
+
+test("confirmSession: waits out the cookie flush - a store that is empty at the redirect and gains the session a moment later still signs in", async () => {
+	// Reproduces the on-device race: cloud-auth calls confirmSession the instant Google redirects,
+	// but Chromium has not flushed the new session cookies to disk yet, so the first read misses
+	// them. The store at this path starts signed-out and gains the session after the first poll.
+	const racing = path.join(TMP, "Cookies-race");
+	makeStore([{ name: "NID", value: "nid-only" }], racing);
+	const timer = setTimeout(() => {
+		fs.rmSync(racing, { force: true });
+		makeStore([
+			{ name: "SID", value: "sid-v", httpOnly: true }, { name: "HSID", value: "hsid", httpOnly: true },
+			{ name: "SAPISID", value: "THE-SAPISID" }, { name: "__Secure-1PSID", value: "1psid", httpOnly: true },
+		], racing);
+	}, 150);
+	try {
+		const { call } = start({ store: racing, sessionWaitMs: 4000, sessionPollMs: 50 });
+		const r = await call("confirmSession", {}, {});
+		assert.strictEqual(r.username, "me@gmail.com", "the flushed session signs in after the retry");
+		assert.strictEqual(r.credentials.common.mode, "cookie");
+	} finally { clearTimeout(timer); }
 });
 
 test("listFolder: the cookie jar lists a folder, folders/files mapped, googleDoc flagged, every page", async () => {

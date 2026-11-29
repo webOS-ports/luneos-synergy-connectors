@@ -362,6 +362,11 @@ enyo.kind({
 		// URL. Open a plain Google login; reaching successPrefix (post-login redirect) means signed
 		// in, and the session is confirmed server-side (confirmSession) - there is no ?code=.
 		if (inResponse && inResponse.cookieSignIn) { this.startCookieAuth(inResponse); return; }
+		// Device-code sign-in (Google Drive DEVICE_CODE): the service answers getAuthorizeUrl with
+		// { deviceSignIn, userCode, verificationUrl, interval, expiresIn } instead of an authorize
+		// URL. Google blocks its login in WAM's engine, so there is no sign-in window: show the code
+		// and have the user approve it on another device, then poll the service (pollDeviceAuth).
+		if (inResponse && inResponse.deviceSignIn) { this.startDeviceAuth(inResponse); return; }
 		if (!inResponse || !inResponse.url) { this.svcFailure(inSender, inResponse); return; }
 		this.oauthDone = false;
 		this._oauthLoaded = false;
@@ -470,6 +475,83 @@ enyo.kind({
 		this.$.svc.call({}, { method: "confirmSession", onSuccess: "exchangeSuccess", onFailure: "exchangeFailure" });
 	},
 
+	// Device-code sign-in: Google blocks its login in WAM's engine, so instead of a sign-in window
+	// show the user a short code to enter on another device (a browser Google trusts), and poll the
+	// service until they approve. Stays on the entry view — no webview, no OAuthWindow.
+	startDeviceAuth: function (r) {
+		this.oauthDone = false;
+		this._deviceMode = true;
+		this._devicePollMs = Math.max(2, (r.interval || 5)) * 1000;
+		var url = r.verificationUrl || "https://www.google.com/device";
+		var shown = url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+		this.setStatus(
+			"On your phone or computer, open <b>" + this.escape(shown) + "</b><br>and enter this code:" +
+			"<br><br><span style=\"font-size:1.7em; letter-spacing:2px; font-weight:bold;\">" +
+			this.escape(r.userCode || "") + "</span>" +
+			"<br><br>Waiting for you to approve the sign-in…");
+		this.log("cloud-auth: device sign-in userCode=" + (r.userCode || "") + " url=" + url +
+			" interval=" + (r.interval || 5) + " expiresIn=" + (r.expiresIn || 0));
+		var self = this;
+		var secs = (r.expiresIn && r.expiresIn > 0 ? r.expiresIn : 1800) * 1000;
+		this._deviceDeadline = window.setTimeout(function () { self.deviceTimeout(); }, secs);
+		this.scheduleDevicePoll();
+	},
+
+	scheduleDevicePoll: function () {
+		if (this.done || this.oauthDone) { return; }
+		var self = this;
+		this._devicePollTimer = window.setTimeout(function () { self.pollDeviceOnce(); }, this._devicePollMs);
+	},
+
+	pollDeviceOnce: function () {
+		if (this.done || this.oauthDone) { return; }
+		this.$.svc.call({}, { method: "pollDeviceAuth", onSuccess: "onDevicePoll", onFailure: "onDevicePollFail" });
+	},
+
+	// pollDeviceAuth -> { status: pending|slow_down|ok|denied|expired|error, ... }. On ok the reply
+	// also carries { username, alias, credentials } — the same shape exchangeCode returns.
+	onDevicePoll: function (inSender, inResponse) {
+		if (this.done || this.oauthDone) { return; }
+		var st = inResponse && inResponse.status;
+		if (st === "ok") {
+			this.oauthDone = true;
+			this.clearDeviceTimers();
+			this.exchangeSuccess(inSender, inResponse);
+			return;
+		}
+		if (st === "slow_down") { this._devicePollMs += 5000; }
+		if (st === "pending" || st === "slow_down") { this.scheduleDevicePoll(); return; }
+		this.clearDeviceTimers();
+		var reason = (st === "denied") ? "The sign-in was declined on the other device." :
+			(st === "expired") ? "The code expired before it was entered. Please try again." :
+			("Sign-in failed (" + ((inResponse && inResponse.error) || "unknown") + ").");
+		this.deviceFail(reason);
+	},
+
+	// A transient bus/service hiccup while polling: keep trying until the deadline.
+	onDevicePollFail: function () {
+		if (this.done || this.oauthDone) { return; }
+		this.scheduleDevicePoll();
+	},
+
+	deviceTimeout: function () {
+		if (this.done || this.oauthDone) { return; }
+		this.deviceFail("Sign-in timed out — please try again.");
+	},
+
+	deviceFail: function (msg) {
+		this.oauthDone = true;
+		this._deviceMode = false;
+		this.clearDeviceTimers();
+		this.$.signInButton.setDisabled(false);
+		this.setStatus(this.escape(msg) + this.clientHint());
+	},
+
+	clearDeviceTimers: function () {
+		if (this._devicePollTimer) { window.clearTimeout(this._devicePollTimer); this._devicePollTimer = null; }
+		if (this._deviceDeadline) { window.clearTimeout(this._deviceDeadline); this._deviceDeadline = null; }
+	},
+
 	clearOAuthLoadTimer: function () {
 		if (this._oauthLoadTimer) { window.clearTimeout(this._oauthLoadTimer); this._oauthLoadTimer = null; }
 	},
@@ -477,6 +559,7 @@ enyo.kind({
 	clearOAuthTimers: function () {
 		this.clearOAuthLoadTimer();
 		if (this._oauthDeadline) { window.clearTimeout(this._oauthDeadline); this._oauthDeadline = null; }
+		this.clearDeviceTimers();
 	},
 
 	// Adapter connected -> enter atlas-simple viewport then navigate to the authorize URL.

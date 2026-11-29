@@ -99,12 +99,17 @@ function load({ template = { templateId: "com.palm.gdrive", loc_name: "Google Dr
 	return { card, opened, popups, calls, fire };
 }
 
-// What the service answers for getClientInfo, from the real config.js.
+// What the service answers for getClientInfo, from the real config.js. The service offers only the
+// client types that fit the sign-in mode (commands.js getClientInfo), so mirror that filter: these
+// tests are the loopback client-setup/OAuth-window UI, so they run with the device-code mode off and
+// see the "desktop"/"ios" types. The device-code UI has its own block below.
+Config.DEVICE_CODE = false;
 function info(over) {
 	const U = Config.USER_CLIENT;
+	const names = Object.keys(U.types).filter((n) => (n === "tv") === !!Config.DEVICE_CODE);
 	return Object.assign({ returnValue: true, userClient: true, configured: false, source: null, clientId: null,
 		clientType: null, redirectUri: null, setup: U.setup,
-		types: Object.keys(U.types).map((n) => ({ name: n, label: U.types[n].label, secret: U.types[n].secret,
+		types: names.map((n) => ({ name: n, label: U.types[n].label, secret: U.types[n].secret,
 			redirectUri: U.types[n].fixedRedirectUri || null })) }, over);
 }
 const saved = (args) => info({ configured: true, source: "device", clientId: args.clientId.trim(), clientType: args.clientType });
@@ -313,4 +318,59 @@ test("cookie sign-in: reaching the success prefix calls confirmSession (no code)
 	assert.strictEqual(sent.username, "me@gmail.com");
 	assert.deepStrictEqual(sent.credentials.common, { mode: "cookie", authUser: 0, email: "me@gmail.com" });
 	assert.strictEqual(sent.templateId, "com.palm.gdrive");
+});
+
+// --- Device-code sign-in (Google Drive DEVICE_CODE) --------------------------------------------
+// Google blocks its login in WAM's engine, so getAuthorizeUrl answers with a code to show instead
+// of a sign-in URL; the card polls pollDeviceAuth until the user approves on another device. The
+// sandbox's setTimeout only fires a zero delay, so the poll is driven here by calling pollDeviceOnce.
+const DEVICE_AUTH = { returnValue: true, deviceSignIn: true, userCode: "WXYZ-ABCD",
+	verificationUrl: "https://www.google.com/device", interval: 5, expiresIn: 1800 };
+
+test("device sign-in: the code and where to enter it are shown, and no sign-in window opens", () => {
+	const { card, calls, opened } = load({ answers: {
+		getClientInfo: { returnValue: true, userClient: false },
+		getAuthorizeUrl: DEVICE_AUTH,
+	} });
+	card.performSignIn();
+	assert.deepStrictEqual(calls.map((c) => c.method), ["getClientInfo", "getAuthorizeUrl"]);
+	assert.strictEqual(opened.length, 0, "device mode opens no sign-in window");
+	assert.strictEqual(card._deviceMode, true);
+	assert.match(card.$.status.content, /WXYZ-ABCD/);
+	assert.match(card.$.status.content, /www\.google\.com\/device/);
+});
+
+test("device sign-in: polling returns the tokens as the account, with the template tag", () => {
+	let n = 0;
+	const { card, calls } = load({ answers: {
+		getClientInfo: { returnValue: true, userClient: false },
+		getAuthorizeUrl: DEVICE_AUTH,
+		pollDeviceAuth: () => (++n < 2 ? { returnValue: true, status: "pending" }
+			: { returnValue: true, status: "ok", username: "u@example.test", alias: "U Ser",
+				credentials: { common: { accessToken: "AT", refreshToken: "RT", expiresAt: 123 } } }),
+	} });
+	card.performSignIn();
+	card.pollDeviceOnce();   // pending
+	assert.strictEqual(card.$.xresult.sent.length, 0, "still waiting after a pending poll");
+	card.pollDeviceOnce();   // approved
+	assert.deepStrictEqual(calls.map((c) => c.method),
+		["getClientInfo", "getAuthorizeUrl", "pollDeviceAuth", "pollDeviceAuth"]);
+	assert.strictEqual(card.$.xresult.sent.length, 1);
+	const sent = card.$.xresult.sent[0];
+	assert.strictEqual(sent.username, "u@example.test");
+	assert.deepStrictEqual(sent.credentials.common, { accessToken: "AT", refreshToken: "RT", expiresAt: 123 });
+	assert.strictEqual(sent.templateId, "com.palm.gdrive");
+});
+
+test("device sign-in: a decline shows a message, creates no account, and leaves the sign-in retryable", () => {
+	const { card } = load({ answers: {
+		getClientInfo: { returnValue: true, userClient: false },
+		getAuthorizeUrl: DEVICE_AUTH,
+		pollDeviceAuth: { returnValue: true, status: "denied", error: "access_denied" },
+	} });
+	card.performSignIn();
+	card.pollDeviceOnce();
+	assert.strictEqual(card.$.xresult.sent.length, 0);
+	assert.match(card.$.status.content, /declined/i);
+	assert.strictEqual(card.$.signInButton.disabled, false);
 });

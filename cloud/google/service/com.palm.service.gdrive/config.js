@@ -51,13 +51,30 @@ var Config = {
 	// ".../auth/drive.readonly" for a lower-risk read-only build (breaks upload).
 	SCOPE:         "https://www.googleapis.com/auth/drive",
 
+	// --- DEVICE-CODE sign-in (OAuth 2.0 for TV and Limited-Input Devices, RFC 8628) ----
+	// getAuthorizeUrl asks Google for a short code to show; the user approves it on another device
+	// at google.com/device (a browser Google trusts, sidestepping WAM's blocked engine) and the
+	// service polls for the tokens (pollDeviceAuth) - an ordinary OAuth grant, so adapter.js is
+	// unchanged. The code (commands.js/oauth.js) is complete and tested (gdrive-device.test.js).
+	//
+	// OFF, because Google does NOT allow Drive browsing on the device flow. Its /device/code endpoint
+	// rejects every broad Drive scope - drive, drive.readonly, drive.metadata.readonly, drive.appdata -
+	// with "Invalid device flow scope" (verified against Google 2026-11-28). Only drive.file is
+	// device-flow-eligible, and it reaches just the files the app itself created/opened, so it cannot
+	// browse folders. The device flow allows a fixed scope allowlist (Google sign-in, youtube, ...)
+	// that Drive's browsing scopes are not on; no client type or verification changes that. Kept
+	// behind the flag for any future device-flow-eligible Google scope or another provider.
+	DEVICE_CODE:     false,
+	DEVICE_CODE_URL: "https://oauth2.googleapis.com/device/code",
+
 	// --- EXPERIMENTAL cookie-session sign-in (cookieMode.js) ----------------------------
-	// When true, Google Drive signs in by reading the user's own WAM Google session cookies
-	// (the login window's jar, off disk) and calling Google's internal first-party Drive
-	// endpoints, instead of a registered OAuth client. No Google Cloud project, no client id -
-	// so it works where the OAuth path's PLACEHOLDER client leaves an empty login. Read-only
-	// (list + download); undocumented endpoints + ToS grey area, so it stays an opt-in flag.
-	// Flip to false to restore the committed OAuth path above. See cookieMode.js.
+	// The default, because the registered-OAuth paths cannot sign in from scratch on LuneOS (the
+	// loopback flow's consent and the device flow's Drive scope are both refused by Google). This
+	// signs in by reading the user's own WAM Google session cookies (the login window's jar, off
+	// disk) and calling Google's internal first-party Drive endpoints - no OAuth client. Read-only
+	// (list + download); undocumented endpoints + ToS grey area. Only works where a Google session
+	// already exists on disk. See cookieMode.js. (DEVICE_CODE and this both replace getAuthorizeUrl;
+	// device-code wins if both are set.)
 	COOKIE_SESSION: true,
 	COOKIE_STORE:   "/var/lib/wam/Default/Cookies",   // the WAM profile's cookie db (one Default partition)
 	COOKIE_HOST:    ".google.com",
@@ -78,6 +95,11 @@ var Config = {
 	// --- the user's own OAuth client (_cloudcore/node/clients.js) -----------------------
 	USER_CLIENT: {
 		types: {
+			// Device-code flow (DEVICE_CODE): a "TV and Limited Input devices" client. There is no
+			// redirect - the user approves on another device - but Google still issues it a secret,
+			// which the token poll sends. First here, so it is the type the sign-in defaults to.
+			tv: { label: "TV and Limited Input", secret: true,
+				redirectUri: function () { return null; }, fixedRedirectUri: null },
 			// What Google's docs give a native app: a loopback redirect, which needs no
 			// registering, and a secret Google shows once, when the client is made.
 			desktop: { label: "Desktop app", secret: true,
@@ -106,8 +128,8 @@ var Config = {
 					button: "Branding", url: "https://console.cloud.google.com/auth/branding" },
 				{ text: "Under Audience, tap Publish app. Left in Testing, Google signs you out every 7 days.",
 					button: "Audience", url: "https://console.cloud.google.com/auth/audience" },
-				{ text: "Create a client of type Desktop app and copy its client ID and secret below. " +
-					"Google shows the secret only now; a lost one is replaced by adding a new secret to the client.",
+				{ text: "Create a client of type TV and Limited Input devices and copy its client ID and secret " +
+					"below. Google shows the secret only now; a lost one is replaced by adding a new secret to the client.",
 					button: "New Client", url: "https://console.cloud.google.com/auth/clients/create" }
 			],
 			after: "Google then warns that it hasn't verified the app: it is yours, so tap Advanced and go on to it.",

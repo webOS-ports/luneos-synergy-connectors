@@ -36,6 +36,9 @@ function hasSecret(config) {
 const b64url = (buf) => Buffer.from(buf).toString("base64url");
 const challengeOf = (verifier) => b64url(crypto.createHash("sha256").update(verifier).digest());
 
+// RFC 8628 device authorization grant type (TV and Limited-Input Devices).
+const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+
 // Config's own client, for a connector without a client store.
 function configClient(config) {
 	return { id: config.CLIENT_ID, secret: hasSecret(config) ? config.CLIENT_SECRET : null, redirectUri: config.REDIRECT_URI };
@@ -99,7 +102,66 @@ function createOAuth({ config, http, random = (n) => crypto.randomBytes(n), clie
 		return postToken(c, { grant_type: "refresh_token", refresh_token: refreshToken });
 	}
 
-	return { authorizeUrl, exchangeCode, refresh, client, userClient };
+	// OAuth 2.0 for TV and Limited-Input Devices (RFC 8628). Where the sign-in browser cannot be
+	// trusted (Google blocks its login in WAM's engine - "this browser may not be secure"), the
+	// user authorises on another device: startDeviceCode() asks Google for a user_code and a
+	// verification URL to show, then pollDeviceToken() polls the token endpoint until they approve.
+	// The resulting tokens are an ordinary OAuth grant - the same credentials exchangeCode makes -
+	// so the account and its file methods are unchanged. Needs a client of type "TV and Limited
+	// Input devices" (its own secret) and Config.DEVICE_CODE_URL.
+	async function startDeviceCode(scope) {
+		if (!config.DEVICE_CODE_URL) {
+			throw new CloudError("NO_DEVICE_FLOW", (config.DISPLAY_NAME || "This service") + " has no device-code endpoint");
+		}
+		const c = client();
+		const r = await http.request({ method: "POST", url: config.DEVICE_CODE_URL,
+			form: { client_id: c.id, scope: scope || config.SCOPE }, errorCode: "OAUTH_DEVICE_FAILED",
+			describe: (status, body) => "device endpoint answered HTTP " + status + tokenError(body) });
+		let t = null;
+		try { t = JSON.parse(r.text); } catch (e) { t = null; }
+		if (!t || typeof t !== "object" || !t.device_code || !t.user_code) {
+			throw new CloudError("OAUTH_DEVICE_FAILED", "device endpoint answered HTTP " + r.status + " without a device code",
+				{ status: r.status });
+		}
+		return {
+			deviceCode: t.device_code,
+			userCode: t.user_code,
+			// RFC 8628 says verification_uri; Google answers verification_url.
+			verificationUrl: t.verification_url || t.verification_uri || null,
+			verificationUrlComplete: t.verification_url_complete || t.verification_uri_complete || null,
+			interval: (typeof t.interval === "number" && t.interval > 0) ? t.interval : 5,
+			expiresIn: (typeof t.expires_in === "number" && t.expires_in > 0) ? t.expires_in : 1800,
+			client: c,
+		};
+	}
+
+	// Poll once for the device grant. Returns a status rather than throwing on the expected waiting
+	// replies (authorization_pending / slow_down arrive as a 4xx with an OAuth error body):
+	//   { status: "ok", tokens }                 the user approved
+	//   { status: "pending" | "slow_down" }      keep polling (slow_down: widen the interval)
+	//   { status: "denied" | "expired" | "error", error }   stop
+	async function pollDeviceToken(deviceCode, c = client()) {
+		const form = { client_id: c.id, grant_type: DEVICE_GRANT, device_code: deviceCode };
+		if (c.secret) { form.client_secret = c.secret; }
+		const r = await http.request({ method: "POST", url: config.TOKEN_URL, form,
+			// The waiting/terminal errors come back as 4xx; interpret the body instead of throwing.
+			accept: [400, 401, 403, 428, 429], errorCode: "OAUTH_TOKEN_FAILED",
+			describe: (status, body) => "token endpoint answered HTTP " + status + tokenError(body) });
+		let t = null;
+		try { t = JSON.parse(r.text); } catch (e) { t = null; }
+		if (r.status === 200 && t && t.access_token) {
+			return { status: "ok", tokens: { accessToken: t.access_token, refreshToken: t.refresh_token,
+				expiresIn: t.expires_in, tokenType: t.token_type } };
+		}
+		const err = (t && typeof t.error === "string") ? t.error : ("http_" + r.status);
+		if (err === "authorization_pending") { return { status: "pending" }; }
+		if (err === "slow_down") { return { status: "slow_down" }; }
+		if (err === "access_denied") { return { status: "denied", error: err }; }
+		if (err === "expired_token") { return { status: "expired", error: err }; }
+		return { status: "error", error: err };
+	}
+
+	return { authorizeUrl, exchangeCode, refresh, client, userClient, startDeviceCode, pollDeviceToken };
 }
 
 // The OAuth error code of a token endpoint's error body ("invalid_grant"), nothing else from it.

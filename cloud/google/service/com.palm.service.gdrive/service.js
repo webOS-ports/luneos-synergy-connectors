@@ -31,13 +31,16 @@ const service = core.connector({
 	errorCode: adapter.ERROR,
 	describe: adapter.describe,
 	adapter,
-	// upload/deletePhoto: DOCUMENTS-only, always refused. With COOKIE_SESSION on, the cookie-mode
-	// methods (getAuthorizeUrl/confirmSession/checkCredentials/listFolder/downloadFile + refused
-	// writes) are Object.assign'd over the generic OAuth commands; with it off, the OAuth path
-	// (adapter.js + oauth.js) is unchanged.
+	// upload/deletePhoto: DOCUMENTS-only, always refused. The sign-in path is chosen by Config:
+	//   DEVICE_CODE   - the generic core (commands.js) answers getAuthorizeUrl with a device code and
+	//                   adds pollDeviceAuth; nothing is added here, and the Drive API file methods
+	//                   (adapter.js) are the standard OAuth ones.
+	//   COOKIE_SESSION- the cookie-mode methods (getAuthorizeUrl/confirmSession/checkCredentials/
+	//                   listFolder/downloadFile + refused writes) are Object.assign'd over them.
+	// They both replace getAuthorizeUrl, so only one is on; device-code wins if both are set.
 	methods: (deps) => {
 		const extra = { upload: notForDrive("upload"), deletePhoto: notForDrive("deletePhoto") };
-		if (Config.COOKIE_SESSION) { Object.assign(extra, cookieMode.createCookieMode(deps)); }
+		if (Config.COOKIE_SESSION && !Config.DEVICE_CODE) { Object.assign(extra, cookieMode.createCookieMode(deps)); }
 		return extra;
 	},
 });

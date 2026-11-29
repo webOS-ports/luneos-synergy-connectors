@@ -146,6 +146,32 @@ function createCookieMode(deps) {
 		fs.writeFileSync(dest, bytes);
 	}
 
+	// Right after a fresh sign-in, Chromium has not necessarily flushed the new session cookies
+	// from the network service to the on-disk store yet, so the first read can miss them
+	// (NOT_SIGNED_IN) even though the login succeeded. cloud-auth calls confirmSession the moment
+	// Google redirects to the success URL, which is exactly when that race bites, so poll the
+	// store briefly until the session reads before giving up. Overridable for tests.
+	const SESSION_WAIT_MS = (config.COOKIE_SESSION_WAIT_MS !== undefined) ? config.COOKIE_SESSION_WAIT_MS : 10000;
+	const SESSION_POLL_MS = (config.COOKIE_SESSION_POLL_MS !== undefined) ? config.COOKIE_SESSION_POLL_MS : 700;
+
+	const sessionPending = (e) => e && (e.errorCode === "NOT_SIGNED_IN" || e.errorCode === "NO_SESSION");
+
+	// withDrive(authUser, fn), but while the session has not landed on disk yet keep retrying
+	// until SESSION_WAIT_MS elapses. A genuine "not signed in" just costs that wait before failing.
+	async function awaitSession(authUser, fn) {
+		const deadline = Date.now() + SESSION_WAIT_MS;
+		for (;;) {
+			try { return await withDrive(authUser, fn); }
+			catch (e) {
+				if (sessionPending(e) && Date.now() < deadline) {
+					await new Promise((r) => setTimeout(r, SESSION_POLL_MS));
+					continue;
+				}
+				throw e;
+			}
+		}
+	}
+
 	const unsupported = (what) => ({ allow: FILE, timeoutMs: TIMEOUTS.list,
 		handler: async () => { throw notSupported(what + " is not available over the cookie session (read-only)"); } });
 
@@ -166,7 +192,7 @@ function createCookieMode(deps) {
 		// and return the creds Accounts stores. No token - the "credentials" are just which account.
 		confirmSession: { timeoutMs: TIMEOUTS.account, handler: async (p) => {
 			const authUser = (p && p.authUser) || 0;
-			const who = await withDrive(authUser, async (d) => {
+			const who = await awaitSession(authUser, async (d) => {
 				await d.listFiles({ parent: "root", pageSize: 1 });
 				return aboutUser(d);
 			});

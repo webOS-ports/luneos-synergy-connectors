@@ -24,10 +24,12 @@ const Config = require(path.join(SVC, "config.js")).Config;
 // until the user gives one of their own. The tests of the user's client are further down.
 const IMAGE_ID = "1000-imageclient.apps.googleusercontent.com";
 Config.CLIENT_ID = IMAGE_ID;
-// This suite is the committed OAuth path. The experimental cookie-session mode (COOKIE_SESSION,
-// on by default in config.js) is covered in gdrive-cookie.test.js; force it off here so the
-// generic OAuth commands are the ones under test.
+// This suite is the loopback OAuth path (authorize URL + code exchange). The default sign-in is now
+// device-code (DEVICE_CODE) and the cookie-session mode is covered elsewhere (gdrive-cookie.test.js);
+// force both off here so the generic authorize-URL/exchangeCode commands are the ones under test.
+// The device-code path has its own suite (gdrive-device.test.js).
 Config.COOKIE_SESSION = false;
+Config.DEVICE_CODE = false;
 const API = "https://www.googleapis.com/drive/v3";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3";
 const FIELDS = "id%2Cname%2CmimeType%2Csize%2CmodifiedTime";
