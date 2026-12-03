@@ -27,7 +27,7 @@ enyo.kind({
 					spellcheck: false, autoCapitalize: "lowercase", style: "width:100%; margin-top:8px;" },
 				{ kind: "Input", name: "keyField", hint: "Access key ID",
 					spellcheck: false, style: "width:100%; margin-top:8px;" },
-				{ kind: "PasswordInput", name: "secretField", hint: "Secret access key",
+				{ kind: "PasswordInput", revealable: true, name: "secretField", hint: "Secret access key",
 					spellcheck: false, style: "width:100%; margin-top:8px;" },
 				{ kind: "Control", style: "margin-top:10px; display:flex; align-items:center;", components: [
 					{ name: "pathStyleToggle", kind: "CheckBox", checked: true },

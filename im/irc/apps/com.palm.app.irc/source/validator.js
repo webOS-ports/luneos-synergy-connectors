@@ -38,7 +38,7 @@ enyo.kind({
 						autoWordComplete: false, autoCapitalize: "lowercase", oninput: "validateInput" }
 				]},
 				{ kind: "RowGroup", caption: "PASSWORD (OPTIONAL)", className: "accounts-group", components: [
-					{ kind: "PasswordInput", name: "password", hint: "NickServ account or server password",
+					{ kind: "PasswordInput", revealable: true, name: "password", hint: "NickServ account or server password",
 						spellcheck: false, autoWordComplete: false, oninput: "validateInput" }
 				]},
 				{ kind: "Control", name: "saslRow", style: "margin:4px 16px; display:flex; align-items:center;", components: [

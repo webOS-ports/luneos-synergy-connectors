@@ -22,7 +22,7 @@ enyo.kind({
 						"(it needs album.read, asset.read, asset.view, asset.download and user.read) and enter it here with the server's address." },
 				{ kind: "Input", name: "serverField", hint: "Server (e.g. photos.example.org, or http://192.168.1.5:2283)",
 					spellcheck: false, autoCapitalize: "lowercase", style: "width:100%;" },
-				{ kind: "PasswordInput", name: "keyField", hint: "API key",
+				{ kind: "PasswordInput", revealable: true, name: "keyField", hint: "API key",
 					spellcheck: false, style: "width:100%; margin-top:8px;" },
 				{ name: "status", className: "accounts-body-text", style: "padding-top:10px; color:#b00000;" }
 			]}

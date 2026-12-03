@@ -51,7 +51,7 @@ enyo.kind({
 					style: "width:100%; margin-top:8px;" },
 				{ kind: "Input", name: "userField", hint: "User name", spellcheck: false, autoCapitalize: "lowercase",
 					style: "width:100%; margin-top:8px;" },
-				{ kind: "PasswordInput", name: "passwordField", spellcheck: false, style: "width:100%; margin-top:8px;" },
+				{ kind: "PasswordInput", revealable: true, name: "passwordField", spellcheck: false, style: "width:100%; margin-top:8px;" },
 				{ kind: "Input", name: "photoField", hint: "Photos folder (optional, default: Photos)", spellcheck: false,
 					style: "width:100%; margin-top:8px;" },
 				{ name: "note", className: "accounts-body-text", style: "line-height:1.5; padding-top:10px; font-size:14px;" },
