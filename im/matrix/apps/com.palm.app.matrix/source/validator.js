@@ -48,12 +48,12 @@ enyo.kind({
                       oninput: "validateInput", onkeydown: "checkForEnter" }
                 ]},
                 { kind: "RowGroup", caption: "PASSWORD (OPTIONAL)", className: "accounts-group", components: [
-                    { kind: "PasswordInput", name: "password", hint: "Leave empty to sign in in a browser window",
+                    { kind: "PasswordInput", revealable: true, name: "password", hint: "Leave empty to sign in in a browser window",
                       spellcheck: false, autocorrect: false, autoWordComplete: false, autoCapitalize: "lowercase",
                       oninput: "validateInput", onkeydown: "checkForEnter" }
                 ]},
                 { kind: "RowGroup", caption: "RECOVERY KEY (OPTIONAL)", className: "accounts-group", components: [
-                    { kind: "PasswordInput", name: "recoveryKey", hint: "To read encrypted chats right away",
+                    { kind: "PasswordInput", revealable: true, name: "recoveryKey", hint: "To read encrypted chats right away",
                       spellcheck: false, autocorrect: false, autoWordComplete: false, autoCapitalize: "lowercase",
                       onkeydown: "checkForEnter" }
                 ]},

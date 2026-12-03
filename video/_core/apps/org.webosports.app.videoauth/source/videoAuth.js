@@ -137,10 +137,10 @@ enyo.kind({
 						autoCapitalize: "lowercase", hint: "User name" }
 				]},
 				{ name: "passwordGroup", kind: "RowGroup", caption: "PASSWORD", className: "accounts-group", showing: false, components: [
-					{ kind: "PasswordInput", name: "password", autoWordComplete: false, hint: "Password (may be empty)" }
+					{ kind: "PasswordInput", revealable: true, name: "password", autoWordComplete: false, hint: "Password (may be empty)" }
 				]},
 				{ name: "tokenGroup", kind: "RowGroup", caption: "TOKEN (OPTIONAL)", className: "accounts-group", showing: false, components: [
-					{ kind: "PasswordInput", name: "token", autoWordComplete: false, hint: "Only if the server asks for one" }
+					{ kind: "PasswordInput", revealable: true, name: "token", autoWordComplete: false, hint: "Only if the server asks for one" }
 				]},
 				{ name: "pinBox", showing: false, className: "videoauth-pin", components: [
 					{ name: "pinCode", className: "videoauth-pin-code" },

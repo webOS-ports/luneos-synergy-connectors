@@ -24,7 +24,7 @@ enyo.kind({
 					content: "Sign in with your MEGA email and password. Your password stays on the device — it is only used to unlock your encrypted files." },
 				{ kind: "Input", name: "emailField", hint: "MEGA email address",
 					inputType: "email", autoCapitalize: "lowercase", spellcheck: false, style: "width:100%;" },
-				{ kind: "PasswordInput", name: "passwordField", hint: "Password",
+				{ kind: "PasswordInput", revealable: true, name: "passwordField", hint: "Password",
 					spellcheck: false, style: "width:100%; margin-top:8px;" },
 				{ name: "mfaRow", showing: false, components: [
 					{ className: "accounts-body-text", style: "line-height:1.5; padding-top:10px;",

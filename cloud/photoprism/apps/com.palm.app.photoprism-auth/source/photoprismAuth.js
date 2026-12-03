@@ -25,7 +25,7 @@ enyo.kind({
 					spellcheck: false, autoCapitalize: "lowercase", style: "width:100%;" },
 				{ kind: "Input", name: "userField", hint: "User name",
 					spellcheck: false, autoCapitalize: "lowercase", style: "width:100%; margin-top:8px;" },
-				{ kind: "PasswordInput", name: "passwordField", hint: "Password or app password",
+				{ kind: "PasswordInput", revealable: true, name: "passwordField", hint: "Password or app password",
 					spellcheck: false, style: "width:100%; margin-top:8px;" },
 				{ name: "status", className: "accounts-body-text", style: "padding-top:10px; color:#b00000;" }
 			]}

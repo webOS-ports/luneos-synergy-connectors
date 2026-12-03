@@ -117,7 +117,7 @@ enyo.kind({
 				{ name: "passwordGroup", showing: false, kind: "RowGroup", caption: "PASSWORD", className: "accounts-group", components: [
 					// PasswordInput (not Input+type) so the DOM input is masked — it sets
 					// the type="password" attribute itself (show-then-hide behaviour).
-					{ kind: "PasswordInput", name: "password", hint: "Password", autoWordComplete: false, oninput: "validateInput" }
+					{ kind: "PasswordInput", revealable: true, name: "password", hint: "Password", autoWordComplete: false, oninput: "validateInput" }
 				]},
 				{ name: "listGroup", showing: false, kind: "RowGroup", caption: "YOUR STATION LIST (OPTIONAL)", className: "accounts-group", components: [
 					{ kind: "Input", name: "list", hint: "https://example.org/stations.m3u", spellcheck: false,
