@@ -39,6 +39,7 @@
 
 const crypto = require("node:crypto");
 const C = require("./contract.js");
+const { createCast } = require("./cast.js");
 const { CloudError } = require("./core.js");
 
 const ACCOUNTS = "luna://com.palm.service.accounts/";
@@ -84,7 +85,8 @@ function limitOf(v) {
 	return Math.max(1, Math.min(MAX_LIMIT, n));
 }
 
-function createVideos({ config, providers, call, http, ssdp = null, log = console, random = crypto.randomBytes, fanOutMs = FAN_OUT_MS }) {
+function createVideos({ config, providers, call, http, ssdp = null, log = console, random = crypto.randomBytes, fanOutMs = FAN_OUT_MS,
+	fileServer = null, castOptions = {} }) {
 	const byTemplate = new Map(providers.map((p) => [p.templateId, p]));
 	const appIds = config.APP_IDS;
 	const deps = { http, ssdp, log, random };
@@ -367,6 +369,10 @@ function createVideos({ config, providers, call, http, ssdp = null, log = consol
 			},
 		},
 	};
+
+	// Casting to a TV: the cast* methods, over the same SSDP machinery the UPnP provider uses, plus
+	// the scoped file server for local files (when the launcher gave one).
+	Object.assign(methods, createCast(Object.assign({ ssdp, http, log, fileServer, appIds }, castOptions)).methods);
 
 	for (const p of providers) {
 		for (const [name, spec] of Object.entries(p.extraMethods || {})) {

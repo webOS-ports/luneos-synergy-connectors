@@ -32,6 +32,13 @@ const ERRORS = {
 	SERVER_UNREACHABLE: "SERVER_UNREACHABLE", // no reply from the server (address, network, server down)
 	SERVER_ERROR: "SERVER_ERROR",           // the server answered with an error
 	NO_SOURCE: "NO_SOURCE",                 // no such source (account gone, server not found)
+	// Casting (cast* methods): the renderer side.
+	RENDERER_UNREACHABLE: "RENDERER_UNREACHABLE", // the TV is not on the network now, or does not answer
+	RENDERER_BUSY: "RENDERER_BUSY",         // the TV is playing something it will not give up
+	FORMAT_UNSUPPORTED: "FORMAT_UNSUPPORTED", // the TV will not play this file (no transcoding here)
+	NO_LOCAL_SERVER: "NO_LOCAL_SERVER",     // a local file cannot be served to the TV (no LAN address)
+	CAST_FAILED: "CAST_FAILED",             // the cast failed for another reason
+	NO_SESSION: "NO_SESSION",               // no such cast session (ended, or never started)
 };
 
 const isLink = (s) => typeof s === "string" && /^https?:\/\/[^\s/?#]+[^\s]*$/i.test(s);
@@ -133,6 +140,34 @@ function stream(raw) {
 	return out;
 }
 
+// A renderer (a TV) as cast/findRenderers answers it, cut to what Videos draws (Cast.js): the UDN
+// and a name are needed, the rest is left out when it is not set. name/model come off a device
+// description on the network, so they are capped; the icon is kept only when it is an http link.
+const CAST_STATES = ["buffering", "playing", "paused", "stopped", "ended", "error"];
+
+function renderer(raw) {
+	if (!raw || typeof raw !== "object") { return null; }
+	const id = text(raw.id, 512), name = text(raw.name, 200);
+	if (!id || !name) { return null; }
+	const out = { id, name };
+	pick(out, "model", text(raw.model, 200));
+	if (isLink(raw.icon)) { out.icon = raw.icon; }
+	out.canSeek = raw.canSeek !== false;
+	out.online = raw.online !== false;
+	return out;
+}
+
+// The renderer's transport, as cast/status answers it: the state Cast.js maps to the engine, the
+// place it has got to, and an error code when the TV reported one.
+function castState(raw) {
+	raw = raw || {};
+	const out = { state: CAST_STATES.includes(raw.state) ? raw.state : "stopped" };
+	out.positionMs = count(raw.positionMs) || 0;
+	out.durationMs = count(raw.durationMs) || 0;
+	pick(out, "errorCode", text(raw.errorCode, 80));
+	return out;
+}
+
 function features(raw) {
 	raw = raw || {};
 	return {
@@ -143,5 +178,5 @@ function features(raw) {
 	};
 }
 
-module.exports = { KINDS, LAYOUTS, PROTOCOLS, ERRORS, isLink, text, count, section, item, items, page, stream,
-	features, cursor, when };
+module.exports = { KINDS, LAYOUTS, PROTOCOLS, CAST_STATES, ERRORS, isLink, text, count, section, item, items, page, stream,
+	features, renderer, castState, cursor, when };

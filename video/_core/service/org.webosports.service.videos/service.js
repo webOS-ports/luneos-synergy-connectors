@@ -12,6 +12,7 @@ const path = require("node:path");
 const core = require("./core.js");
 const { createVideos } = require("./videos.js");
 const { createSsdp } = require("./ssdp.js");
+const { createFileServer, CAST_PORT } = require("./httpserver.js");
 const Config = require("./config.js").Config;
 
 // providers/<name>.js beside this file on the device; video/<name>/provider/ in the repository.
@@ -20,12 +21,14 @@ function loadProvider(name) {
 	return require(fs.existsSync(installed) ? installed : path.join(__dirname, "../../../" + name + "/provider"));
 }
 
-function start({ palmbus, fetch, ssdp, exit, idleMs, log = console, timeouts = {}, random, fanOutMs } = {}) {
+function start({ palmbus, fetch, ssdp, exit, idleMs, log = console, timeouts = {}, random, fanOutMs,
+	fileServer, castOptions } = {}) {
 	const bus = core.createBus({ palmbus, name: Config.SERVICE_NAME, exit, idleMs, log });
 	const http = core.createHttp(Object.assign({ fetch, errorCode: "VIDEO_SERVER_ERROR" }, timeouts));
 	const providers = Config.PROVIDERS.map(loadProvider);
 	const methods = createVideos({ config: Config, providers, call: bus.call, http,
-		ssdp: ssdp || createSsdp({ log }), log, random, fanOutMs });
+		ssdp: ssdp || createSsdp({ log }), log, random, fanOutMs,
+		fileServer: fileServer !== undefined ? fileServer : createFileServer({ log, listenPort: CAST_PORT }), castOptions });
 	bus.serve(methods);
 	log.log(Config.SERVICE_NAME + ": up (" + Object.keys(methods).length + " methods, node " + process.version + ")");
 	return { bus, methods, http, providers };
