@@ -9,6 +9,9 @@ const { EventEmitter } = require("node:events");
 // handle.call(uri, json) -> request emitting "response" with a message whose payload() is JSON.
 // onCall(uri, args) answers outgoing calls: an object (sent as the reply), a string (sent raw),
 // or undefined (no reply ever).
+// A subscription: handle.request(method, payload, { subscribe: true }) -> { replies, first, cancel }.
+// isSubscription()/uniqueToken() come back on the message; subscriptionAdd is a no-op (the bus keeps
+// its own map); cancel() fires the handle's "cancel" listener as the hub does when a subscriber goes.
 function fakePalmbus({ onCall = () => ({ returnValue: true }) } = {}) {
 	const handles = [];
 	class Handle {
@@ -18,10 +21,12 @@ function fakePalmbus({ onCall = () => ({ returnValue: true }) } = {}) {
 			this.listeners = {};
 			this.calls = [];
 			this.onCall = onCall;
+			this._tok = 0;
 			handles.push(this);
 		}
 		registerMethod(category, m) { this.methods.push(category + m); }
 		addListener(ev, fn) { this.listeners[ev] = fn; }
+		subscriptionAdd() {}
 		call(uri, payload) {
 			const req = new EventEmitter();
 			const args = JSON.parse(payload);
@@ -34,20 +39,26 @@ function fakePalmbus({ onCall = () => ({ returnValue: true }) } = {}) {
 			});
 			return req;
 		}
-		// Deliver a request as the hub would. -> { replies, first: Promise<parsed first reply> }
-		request(method, payload, { appId = "", service = "" } = {}) {
+		// Deliver a request as the hub would. -> { replies, first: Promise<parsed first reply>,
+		// cancel() }. With { subscribe: true } the message is a subscription (isSubscription,
+		// uniqueToken) and cancel() ends it through the "cancel" listener.
+		request(method, payload, { appId = "", service = "", subscribe = false, token } = {}) {
 			const replies = [];
 			let resolveFirst;
 			const first = new Promise((r) => { resolveFirst = r; });
+			const tok = token !== undefined ? token : (subscribe ? this.name + ":" + method + ":" + (++this._tok) : "");
 			const msg = {
 				method: () => method,
 				payload: () => (typeof payload === "string" ? payload : JSON.stringify(payload === undefined ? {} : payload)),
 				applicationID: () => appId,
 				senderServiceName: () => service,
+				isSubscription: () => !!subscribe,
+				uniqueToken: () => tok,
 				respond: (text) => { const v = JSON.parse(text); replies.push(v); if (replies.length === 1) { resolveFirst(v); } return true; },
 			};
 			this.listeners.request(msg);
-			return { replies, first };
+			const cancel = () => { if (this.listeners.cancel) { this.listeners.cancel({ uniqueToken: () => tok }); } };
+			return { replies, first, cancel };
 		}
 	}
 	return { Handle, handles };

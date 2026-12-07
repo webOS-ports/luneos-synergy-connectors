@@ -66,6 +66,10 @@ function createBus({ palmbus, name, idleMs = IDLE_MS, callTimeoutMs = CALL_TIMEO
 	let inflight = 0;
 	let idle = null;
 	let stopped = false;
+	// A method with `subscribable: true`, called with "subscribe": true, keeps the call open after
+	// its first reply (ctx.subscription.push(obj) sends the later ones). The open ones, by the
+	// call's uniqueToken, so the hub's "cancel" event can end them.
+	const subscriptions = new Map();
 	const jobs = createJobs(Object.assign({ log,
 		hold: () => { inflight++; touch(); },
 		release: () => { inflight--; touch(); } }, jobOptions));
@@ -112,15 +116,28 @@ function createBus({ palmbus, name, idleMs = IDLE_MS, callTimeoutMs = CALL_TIMEO
 		inflight++;
 		touch();
 		let done = false, deadline = null;
-		const send = (obj) => {
-			if (done) { return; }
-			done = true;
-			if (deadline) { clearTimeout(deadline); }
+		const respond = (obj) => {
 			let text;
 			try { text = JSON.stringify(obj); }
 			catch (e) { text = JSON.stringify(toReply(e)); }
 			try { msg.respond(text); }
 			catch (e) { log.error(name + ": respond failed: " + ((e && e.message) || e)); }
+		};
+		// The subscription a subscribable method's call opens, set below once the payload is read.
+		let sub = null;
+		const send = (obj) => {
+			if (done) { return; }
+			done = true;
+			if (deadline) { clearTimeout(deadline); }
+			// Cancelled before its first reply: send nothing.
+			if (!(sub && sub.cancelled)) { respond(obj); }
+			// A subscription stays in flight (no idle exit) until it is cancelled; one whose first
+			// reply is an error ends with it, the request over.
+			if (sub && !sub.cancelled && obj && obj.returnValue !== false) {
+				sub.open = true;
+				return;
+			}
+			if (sub) { sub.close(); }
 			inflight--;
 			touch();
 		};
@@ -135,12 +152,17 @@ function createBus({ palmbus, name, idleMs = IDLE_MS, callTimeoutMs = CALL_TIMEO
 				throw new CloudError("PERMISSION_DENIED", "caller '" + caller + "' is not permitted to call this method");
 			}
 			const params = decodePayload(msg.payload());
+			// Subscribed when the method takes subscriptions and the call asks for one (from the
+			// payload's "subscribe", as the hub does not tell a method how it was called).
+			if (spec.subscribable && params.subscribe) {
+				sub = openSubscription(msg, respond, () => { inflight--; touch(); });
+			}
 			const ms = spec.timeoutMs || METHOD_TIMEOUT_MS;
 			deadline = setTimeout(() => {
 				log.error(name + ": " + method + " did not finish in " + ms + " ms");
 				send({ returnValue: false, errorCode: "TIMEOUT", errorText: method + " timed out after " + Math.round(ms / 1000) + " s" });
 			}, ms);
-			const ctx = { caller, method, call: bus.call };
+			const ctx = { caller, method, call: bus.call, subscription: sub };
 			const out = spec.job ? await jobs.run(spec, params, ctx) : await spec.handler(params, ctx);
 			const reply = Object.assign({ returnValue: true }, (out && typeof out === "object") ? out : {});
 			reply.returnValue = true;
@@ -153,6 +175,43 @@ function createBus({ palmbus, name, idleMs = IDLE_MS, callTimeoutMs = CALL_TIMEO
 		}
 	}
 
+	/* A subscription: push(obj) sends a later reply while it is open; onCancel(fn) is called when
+	 * the caller cancels it (at once, if it already has). The hub tells of a cancel through the
+	 * handle's "cancel" event, for a call registered with subscriptionAdd. */
+	function openSubscription(msg, respond, release) {
+		let token = null;
+		try { token = String(msg.uniqueToken()); } catch (e) { token = null; }
+		const cancels = [];
+		const sub = {
+			open: false,
+			cancelled: false,
+			push(obj) {
+				if (sub.open && !sub.cancelled) { respond(obj); }
+			},
+			onCancel(fn) {
+				if (sub.cancelled) { fn(); } else { cancels.push(fn); }
+			},
+			cancel() {
+				if (sub.cancelled) { return; }
+				sub.cancelled = true;
+				sub.close();
+				for (const fn of cancels.splice(0)) {
+					try { fn(); } catch (e) { log.error(name + ": cancel failed: " + ((e && e.stack) || e)); }
+				}
+				if (sub.open) { sub.open = false; release(); }
+			},
+			close() {
+				if (token !== null && subscriptions.get(token) === sub) { subscriptions.delete(token); }
+			},
+		};
+		if (token !== null) {
+			subscriptions.set(token, sub);
+			try { handle.subscriptionAdd(token, msg); }
+			catch (e) { log.error(name + ": subscriptionAdd failed: " + ((e && e.message) || e)); }
+		}
+		return sub;
+	}
+
 	const bus = {
 		handle,
 
@@ -161,6 +220,13 @@ function createBus({ palmbus, name, idleMs = IDLE_MS, callTimeoutMs = CALL_TIMEO
 			methods = Object.assign({}, table);
 			for (const m of Object.keys(methods).concat(["quit", "info"])) { handle.registerMethod("/", m); }
 			handle.addListener("request", (msg) => { dispatch(msg); });
+			// A subscriber went away, or cancelled its call.
+			handle.addListener("cancel", (msg) => {
+				let token = null;
+				try { token = String(msg.uniqueToken()); } catch (e) { token = null; }
+				const sub = token !== null && subscriptions.get(token);
+				if (sub) { sub.cancel(); }
+			});
 			touch();
 			return bus;
 		},
@@ -200,6 +266,9 @@ function createBus({ palmbus, name, idleMs = IDLE_MS, callTimeoutMs = CALL_TIMEO
 		jobs,
 
 		get inflight() { return inflight; },
+
+		// Tests: how many subscriptions are open.
+		get subscriptions() { return subscriptions.size; },
 	};
 	return bus;
 }
