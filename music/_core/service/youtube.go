@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -262,27 +263,41 @@ func (y *youtubeProvider) StreamURLFormat(ctx context.Context, trackID, prefForm
 	return ytProxyURL(trackID, prefFormat), nil
 }
 
-// StreamURLVideo resolves a direct PROGRESSIVE video URL for a videoId — a single
-// muxed H.264+AAC file (itag 22 = 720p, falling back to itag 18 = 360p), as opposed to
-// the split video-only/audio-only "adaptiveFormats" the audio path uses. These two
-// legacy itags are what this device can actually play: the SoC's hardware decoder
-// (OMX.qcom.video.decoder.avc) only does H.264, not VP9/AV1 (modern YouTube's default
-// adaptive formats), and a single muxed file sidesteps having to mux/sync separate
-// video+audio streams ourselves. Implements the optional videoResolver capability (see
-// provider.go). Availability of itag 22 in particular is YouTube's choice and has grown
-// intermittent across the ecosystem generally; itag 18 is the more durable fallback.
+// StreamVideo resolves a playable video for a videoId (the optional videoResolver
+// capability, see provider.go). The SoC's hardware decoder (OMX.qcom.video.decoder.avc)
+// only does H.264, not VP9/AV1, so only H.264 with AAC is returned:
 //
-// As measured on 2026-11-05 (see itPlayerClients) this finds nothing: VISIONOS lists no
-// muxed format and ANDROID_VR's itag 18 is refused (403), so it returns an error. What
-// VISIONOS does offer for video is adaptive avc1 (which would need a muxer) and an HLS
-// master playlist with muxed avc1+mp4a variants beside VP9 ones.
-func (y *youtubeProvider) StreamURLVideo(ctx context.Context, trackID string) (string, error) {
-	return y.streamURL(ctx, trackID, "", "video")
+//   - a PROGRESSIVE file, a single muxed H.264+AAC stream (itag 22 = 720p, else itag
+//     18 = 360p), played as it is; or, when no client offers one that googlevideo serves,
+//   - HLS: the client's hlsManifestUrl, cut down by the local /ythls proxy to its H.264
+//     variants no taller than maxHeight (see ythls.go), for on-demand videos and live.
+//
+// As measured on 2026-11-05 (see itPlayerClients) the first finds nothing: VISIONOS
+// lists no muxed format and ANDROID_VR's itag 18 is refused (403). VISIONOS's HLS
+// master playlist has avc1 video variants (and VP9 ones for on-demand videos) whose
+// audio is a separate AAC rendition, MPEG-TS segments throughout. maxHeight <= 0 or
+// over ytHLSMaxHeight means ytHLSMaxHeight (720).
+func (y *youtubeProvider) StreamVideo(ctx context.Context, trackID string, maxHeight int) (videoStream, error) {
+	if maxHeight <= 0 || maxHeight > ytHLSMaxHeight {
+		maxHeight = ytHLSMaxHeight
+	}
+	r, err := y.resolve(ctx, trackID, "", "video", maxHeight)
+	if err != nil {
+		return videoStream{}, err
+	}
+	return r, nil
 }
 
 func (y *youtubeProvider) streamURL(ctx context.Context, trackID, prefFormat, kind string) (string, error) {
+	r, err := y.resolve(ctx, trackID, prefFormat, kind, ytHLSMaxHeight)
+	return r.URL, err
+}
+
+// resolve asks the player clients in turn for trackID: an audio URL (kind "audio"), or
+// a video (kind "video": progressive, else HLS no taller than maxHeight).
+func (y *youtubeProvider) resolve(ctx context.Context, trackID, prefFormat, kind string, maxHeight int) (videoStream, error) {
 	if trackID == "" {
-		return "", fmt.Errorf("no track id")
+		return videoStream{}, fmt.Errorf("no track id")
 	}
 	// Build the attempt list: anonymous clients FIRST — ANDROID_VR + a visitor session
 	// resolves official music with no login, no cipher, no throttle. The OAuth clients
@@ -357,11 +372,27 @@ resolve:
 			log.Printf("youtube player %s(%s): formats=%d/%d hls=%v dash=%v", cl.name, trackID,
 				len(streaming.Formats), len(streaming.AdaptiveFormats), streaming.HlsManifestURL != "", streaming.DashManifestURL != "")
 			var directURL, cipher string
-			var pickedItag int
+			var pickedItag, pickedHeight int
 			var pickedMime string
-			if f, ok := ytPickFormat(streaming, kind, prefFormat); ok {
+			if f, ok := ytPickFormat(streaming, kind, prefFormat, maxHeight); ok {
 				directURL, cipher = f.URL, f.SignatureCipher
-				pickedItag, pickedMime = f.Itag, f.MimeType
+				pickedItag, pickedMime, pickedHeight = f.Itag, f.MimeType, f.Height
+			}
+			// No progressive video that plays: this client's HLS, if it has one.
+			hls := func() (videoStream, error) {
+				if streaming.HlsManifestURL == "" {
+					return videoStream{}, fmt.Errorf("%s: no progressive H.264 and no HLS", cl.name)
+				}
+				var details struct {
+					IsLive bool `json:"isLive"`
+				}
+				_ = json.Unmarshal(res["videoDetails"], &details)
+				v, err := ytResolveHLS(ctx, trackID, streaming.HlsManifestURL, maxHeight, details.IsLive)
+				if err != nil {
+					return videoStream{}, fmt.Errorf("%s: %w", cl.name, err)
+				}
+				log.Printf("youtube player %s(%s): resolved video as HLS (verified) [%dp, live %v]", cl.name, trackID, v.Height, v.Live)
+				return v, nil
 			}
 			best := directURL
 			if best == "" && cipher != "" { // TVHTML5 gives ciphered URLs -- descramble via base.js
@@ -396,14 +427,27 @@ resolve:
 						reportFormats(ctx, ytFmtLabel(pickedItag, pickedMime), avail)
 					}
 					log.Printf("youtube player %s(%s): resolved %s url (verified) [itag %d]", cl.name, trackID, kind, pickedItag)
-					return best, nil
+					out := videoStream{URL: best}
+					if kind == "video" {
+						out.Protocol, out.Height = "progressive", pickedHeight
+						out.Heights = ytVideoHeights(streaming)
+					}
+					return out, nil
 				}
 				lastErr = fmt.Errorf("%s: resolved url failed playability probe", cl.name)
 				log.Printf("youtube player %s(%s): %v", cl.name, trackID, lastErr)
-				continue
+			} else {
+				lastErr = fmt.Errorf("%s: no direct %s url (ciphered?)", cl.name, kind)
+				log.Printf("youtube player %s(%s): %v", cl.name, trackID, lastErr)
 			}
-			lastErr = fmt.Errorf("%s: no direct %s url (ciphered?)", cl.name, kind)
-			log.Printf("youtube player %s(%s): %v", cl.name, trackID, lastErr)
+			if kind == "video" {
+				v, err := hls()
+				if err == nil {
+					return v, nil
+				}
+				lastErr = err
+				log.Printf("youtube player %s(%s): %v", cl.name, trackID, err)
+			}
 		}
 		// AUTO-HEAL: a whole pass produced no *playable* url. Force-refresh the visitor
 		// session + cipher transforms ONCE and retry — this recovers the stale state that
@@ -417,7 +461,7 @@ resolve:
 		}
 		break
 	}
-	return "", fmt.Errorf("youtube: could not resolve stream url: %v", lastErr)
+	return videoStream{}, fmt.Errorf("youtube: could not resolve stream url: %v", lastErr)
 }
 
 // ytFormat is one entry of streamingData.formats / adaptiveFormats.
@@ -457,30 +501,34 @@ func ytFindItag(st ytStreamingData, itag int) *ytFormat {
 
 // ytPickFormat chooses the format to play: for audio AAC (itag 140), then the Opus
 // tiers, then any audio, with the itags matching prefFormat (an ytFmtLabel label, from
-// the format selector) moved to the front; for video the progressive muxed H.264+AAC
-// itags only, 22 (720p) then 18 (360p) -- the SoC decoder is H.264-only and a single
-// muxed file needs no muxing here. A format counts when it has a direct URL or a
-// signatureCipher; ok is false when none does.
-func ytPickFormat(st ytStreamingData, kind, prefFormat string) (ytFormat, bool) {
-	list := st.AdaptiveFormats
-	var order []int
+// the format selector) moved to the front; for video the first of ytVideoFormats no
+// taller than maxHeight (any, for maxHeight <= 0), else the last of them. A format
+// counts when it has a direct URL or a signatureCipher; ok is false when none does.
+func ytPickFormat(st ytStreamingData, kind, prefFormat string, maxHeight int) (ytFormat, bool) {
 	if kind == "video" {
-		list = st.Formats
-		order = []int{22, 18}
-	} else {
-		order = []int{140, 251, 250, 249, 0}
-		if prefFormat != "" {
-			var pref []int
-			for _, it := range []int{139, 140, 141, 249, 250, 251, 256, 258} {
-				if ytFmtLabel(it, "") == prefFormat {
-					pref = append(pref, it)
-				}
-			}
-			order = append(pref, order...)
+		list := ytVideoFormats(st)
+		if len(list) == 0 {
+			return ytFormat{}, false
 		}
+		for _, f := range list {
+			if maxHeight <= 0 || f.Height <= maxHeight {
+				return f, true
+			}
+		}
+		return list[len(list)-1], true
+	}
+	order := []int{140, 251, 250, 249, 0}
+	if prefFormat != "" {
+		var pref []int
+		for _, it := range []int{139, 140, 141, 249, 250, 251, 256, 258} {
+			if ytFmtLabel(it, "") == prefFormat {
+				pref = append(pref, it)
+			}
+		}
+		order = append(pref, order...)
 	}
 	for _, want := range order {
-		for _, f := range list {
+		for _, f := range st.AdaptiveFormats {
 			match := want > 0 && f.Itag == want
 			if want == 0 {
 				match = strings.HasPrefix(f.MimeType, "audio/")
@@ -491,6 +539,38 @@ func ytPickFormat(st ytStreamingData, kind, prefFormat string) (ytFormat, bool) 
 		}
 	}
 	return ytFormat{}, false
+}
+
+// ytVideoFormats is the progressive files a video can be played from, best first: the
+// muxed H.264+AAC itags only, 22 (720p) then 18 (360p) -- the SoC decoder is
+// H.264-only and a single muxed file needs no muxing here -- that have a direct URL or
+// a signatureCipher.
+func ytVideoFormats(st ytStreamingData) []ytFormat {
+	var out []ytFormat
+	for _, want := range []int{22, 18} {
+		for _, f := range st.Formats {
+			if f.Itag == want && (f.URL != "" || f.SignatureCipher != "") {
+				out = append(out, f)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// ytVideoHeights is the heights of ytVideoFormats up to ytHLSMaxHeight, each once,
+// tallest first: those a progressive video can be resolved at.
+func ytVideoHeights(st ytStreamingData) []int {
+	seen := map[int]bool{}
+	var out []int
+	for _, f := range ytVideoFormats(st) {
+		if f.Height > 0 && f.Height <= ytHLSMaxHeight && !seen[f.Height] {
+			seen[f.Height] = true
+			out = append(out, f.Height)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(out)))
+	return out
 }
 
 // ytFmtLabel maps a YouTube audio itag / mimeType to a short quality badge string.
@@ -558,8 +638,26 @@ func ytProbePlayable(ctx context.Context, u string) bool {
 	return true
 }
 
+// ytSearchParams are the search filters ("sp" / params, a base64 protobuf, as the
+// YouTube web site's filter menu sets them): "" is type Video, "live" is type Video and
+// feature Live (streams on now).
+var ytSearchParams = map[string]string{
+	"":     "EgIQAQ%3D%3D",
+	"live": "EgQQAUAB",
+}
+
 // Search queries YouTube (WEB client, video filter) and returns normalised tracks.
 func (y *youtubeProvider) Search(ctx context.Context, query string, limit int) ([]providerTrack, error) {
+	return y.SearchFiltered(ctx, query, "", limit)
+}
+
+// SearchFiltered is Search with one of ytSearchParams' filters (the optional
+// filteredSearcher capability, see provider.go).
+func (y *youtubeProvider) SearchFiltered(ctx context.Context, query, filter string, limit int) ([]providerTrack, error) {
+	params, ok := ytSearchParams[filter]
+	if !ok {
+		return nil, fmt.Errorf("youtube: no search filter %q", filter)
+	}
 	if query == "" {
 		return []providerTrack{}, nil
 	}
@@ -572,7 +670,7 @@ func (y *youtubeProvider) Search(ctx context.Context, query string, limit int) (
 	// INVALID_ARGUMENT.
 	res, err := innertubePost(ctx, "www.youtube.com", "search", web, map[string]interface{}{
 		"query":  query,
-		"params": "EgIQAQ%3D%3D", // filter: videos only
+		"params": params,
 	}, "", ytVisitorData(ctx, false))
 	if err != nil {
 		return nil, err

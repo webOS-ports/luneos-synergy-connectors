@@ -9,6 +9,8 @@
  *             (instances.joinpeertube.org) lists, searchable by name
  *   upnp      nothing: one tap adds the media servers on the local network
  *   archive   nothing: one tap adds the Internet Archive's public films, TV and cartoons
+ *   youtube   nothing: one tap adds YouTube, after saying it uses YouTube's unofficial interface
+ *             (against YouTube's terms, may stop working); needs the Music service
  *   plex      a code from plex.tv (plexPin), entered at plex.tv/link on any device; the app asks
  *             login until the code is linked or runs out. Or, for a server that lets the network
  *             in without signing in, its address and, if wanted, a token.
@@ -63,6 +65,14 @@ enyo.kind({
 			fields: [],
 			text: "Watch the Internet Archive's public collections in Videos: feature films, classic TV, cartoons, " +
 				"silent films and more from archive.org. There is nothing to sign in to.",
+			button: "Add"
+		},
+		youtube: {
+			fields: [],
+			text: "Search YouTube and watch its videos and live streams in Videos. This uses YouTube's unofficial " +
+				"interface, not one YouTube offers for apps like this: it is against YouTube's terms of service, and it may " +
+				"stop working at any time when YouTube changes it. There is nothing to sign in to and nothing is downloaded; " +
+				"the Music service does the talking to YouTube.",
 			button: "Add"
 		},
 		m3u: {

@@ -8,7 +8,7 @@ and plugs a network or service into the stock apps.
 | `cloud/` | box, dropbox, flickr, google (Drive), hidrive, kdrive, koofr, mega, onedrive, pcloud, immich, photoprism, pigallery2, s3, smugmug, webdav (Nextcloud, ownCloud, any WebDAV server), yandex | Documents (DOCUMENTS) and Photos (PHOTO.UPLOAD) |
 | `im/` | discord, facebook (E2EE), googlechat, irc, signal, teams, telegram, whatsapp | Messaging, through `imlibpurpleservice` and libpurple |
 | `music/` | apple, archive, deezer, jamendo, qobuz, soundcloud, spotify, tidal, youtube | Music, through the streaming daemon |
-| `video/` | archive (the Internet Archive's films, TV and cartoons), emby, jellyfin, m3u (IPTV and other playlists of web streams), mediathek (ARD, ZDF, Arte, 3sat and the other public broadcasters of Germany, Austria and Switzerland), owncast (self-hosted live streams), peertube, plex, upnp (UPnP/DLNA media servers: MiniDLNA, NAS, Kodi, or Plex and Jellyfin's DLNA) | Videos (Video, subtype STREAMING), through org.webosports.service.videos |
+| `video/` | archive (the Internet Archive's films, TV and cartoons), emby, jellyfin, m3u (IPTV and other playlists of web streams), mediathek (ARD, ZDF, Arte, 3sat and the other public broadcasters of Germany, Austria and Switzerland), owncast (self-hosted live streams), peertube, plex, upnp (UPnP/DLNA media servers: MiniDLNA, NAS, Kodi, or Plex and Jellyfin's DLNA); youtube (opt-in, not in the default image) | Videos (Video, subtype STREAMING), through org.webosports.service.videos |
 
 ## Layout
 
@@ -133,6 +133,34 @@ searched. Every stream is `live`, and plays from `<server>/hls/stream.m3u8` once
 `/api/status` says it is on; from the directory, only a server it lists as live is played. The
 directory is read at most every two minutes, a server's status every 20 seconds, as
 `LuneOS-Videos/1.0`. Owncast calls these APIs internal, so every field is taken as optional.
+
+YouTube is opt-in. It uses YouTube's unofficial interface (InnerTube), as NewPipe and yt-dlp do:
+that is against YouTube's terms of service, and it may stop working whenever YouTube changes it.
+The sign-in card says so; there is nothing to sign in to, nothing is downloaded and no API key is
+used. The provider does not talk to YouTube itself: it asks the Music service
+(spotify-webos-service, 127.0.0.1:8730), which already does for Music. Search is
+`/provider/youtube/search`; the sections "Live News" and "Live Music" are the same search with
+`filter=live` (streams on now); a result with no length is a live stream. Play is
+`/provider/youtube/resolveVideo` with `maxHeight` (at most 720): a progressive H.264 file when
+YouTube offers one that plays, otherwise its HLS, served by the Music service as
+`http://127.0.0.1:8730/ythls?id=<video>&h=<height>` cut down to the H.264 variants (video-only
+MPEG-TS with separate AAC renditions; VP9, taller variants and captions left out). Without the
+Music service the account cannot be added and play says it is needed.
+
+It is not in the default image: `youtube` is in config.js `OPTIONAL_PROVIDERS`, which the
+service loads only when installed and otherwise leaves out, so it goes in a package of its own
+(for example `synergy-video-youtube`, RDEPENDS on the video service and on luneos-synergy-music),
+kept out of the packagegroups, that installs:
+
+| From | To |
+|---|---|
+| `video/youtube/provider/index.js` | `/usr/palm/services/org.webosports.service.videos/providers/youtube.js` |
+| `video/youtube/account/org.webosports.video.youtube/` | `/usr/palm/public/accounts/org.webosports.video.youtube/` |
+
+The sign-in card's text and `images/connectors/youtube.png` are in the shared
+org.webosports.app.videoauth. Add the package to an image (or `opkg install` it) to have YouTube
+in Settings → Accounts; the Accounts service and the video service have to be restarted to see
+it, as for any template.
 
 UPnP searches with SSDP from UDP port 41900 and keeps only servers on private,
 link-local or loopback addresses. The replies come from each server's own

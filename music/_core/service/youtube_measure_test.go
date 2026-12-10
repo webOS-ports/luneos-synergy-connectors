@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -317,4 +319,65 @@ func ytMeasureHLS(ctx context.Context, master string) string {
 		s += fmt.Sprintf("; first segment %d (%d B, %s)", code, len(body), kind)
 	}
 	return s
+}
+
+// TestYouTubeMeasureHLS resolves real videos as resolveVideo does and plays the start
+// of what /ythls serves through ffprobe (when it is installed), to see that the cut
+// master gives H.264 video and AAC audio. Only with YT_MEASURE_HLS="id,id,...".
+func TestYouTubeMeasureHLS(t *testing.T) {
+	ids := os.Getenv("YT_MEASURE_HLS")
+	if ids == "" {
+		t.Skip("set YT_MEASURE_HLS=<videoId,...> to resolve real videos as HLS")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(handleYtHLS))
+	defer srv.Close()
+	for _, id := range strings.Split(ids, ",") {
+		ytMeasurePause()
+		v, err := (&youtubeProvider{}).StreamVideo(context.Background(), id, 720)
+		if err != nil {
+			t.Errorf("%s: %v", id, err)
+			continue
+		}
+		t.Logf("%s: %+v", id, v)
+		local := srv.URL + "/ythls?id=" + id + "&h=720"
+		resp, err := http.Get(local)
+		if err != nil {
+			t.Errorf("%s: %v", id, err)
+			continue
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		for _, l := range strings.Split(string(b), "\n") {
+			if len(l) > 160 {
+				l = l[:160] + "…"
+			}
+			t.Log("  " + l)
+		}
+		if path, err := exec.LookPath("ffprobe"); err == nil {
+			out, err := exec.Command(path, "-hide_banner", "-v", "error", "-read_intervals", "%+4",
+				"-show_entries", "stream=codec_type,codec_name,profile,height", "-of", "compact", local).CombinedOutput()
+			t.Logf("  ffprobe (%v):\n%s", err, out)
+		}
+	}
+}
+
+// TestYouTubeMeasureSearch runs a real search with each filter and logs what comes back.
+// Only with YT_MEASURE_SEARCH=<query>.
+func TestYouTubeMeasureSearch(t *testing.T) {
+	q := os.Getenv("YT_MEASURE_SEARCH")
+	if q == "" {
+		t.Skip("set YT_MEASURE_SEARCH=<query> to search YouTube")
+	}
+	for _, filter := range []string{"", "live"} {
+		ytMeasurePause()
+		tracks, err := (&youtubeProvider{}).SearchFiltered(context.Background(), q, filter, 8)
+		if err != nil {
+			t.Errorf("filter %q: %v", filter, err)
+			continue
+		}
+		t.Logf("filter %q: %d results", filter, len(tracks))
+		for _, tr := range tracks {
+			t.Logf("  %s %q by %q, %d ms, %q", tr.ID, tr.Title, tr.Artist, tr.DurationMs, tr.Published)
+		}
+	}
 }
