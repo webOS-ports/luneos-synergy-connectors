@@ -29,7 +29,7 @@ const ACCOUNTS = "luna://com.palm.service.accounts/";
 const REDIRECTS = [301, 302, 303, 307, 308];
 // PiGallery2's ErrorCodes: NOT_AUTHENTICATED, ALREADY_AUTHENTICATED, NOT_AUTHORISED,
 // PERMISSION_DENIED, CREDENTIAL_NOT_FOUND, NOT_AUTHENTICATED_SHARING
-const NOT_AUTHENTICATED = 1, NOT_AUTHORISED = 3, CREDENTIAL_NOT_FOUND = 5;
+const NOT_AUTHENTICATED = 1, NOT_AUTHENTICATED_SHARING = 11, NOT_AUTHORISED = 3, CREDENTIAL_NOT_FOUND = 5;
 const SESSION_COOKIE = /^pigallery2-session(\.sig)?$/;
 
 const oneLine = (s, n) => { const t = String(s || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n) + "..." : t; };
@@ -94,7 +94,7 @@ function createAdapter({ config, http, errors, now = Date.now }) {
 		}
 		if (d.error) {
 			const code = d.error && d.error.code;
-			const auth = [NOT_AUTHENTICATED, NOT_AUTHORISED, CREDENTIAL_NOT_FOUND].includes(code);
+			const auth = [NOT_AUTHENTICATED, NOT_AUTHENTICATED_SHARING, NOT_AUTHORISED, CREDENTIAL_NOT_FOUND].includes(code);
 			throw new errors.CloudError("PIGALLERY2_ERROR", "PiGallery2: " + (messageOf(r.text) || "error " + code),
 				{ status: auth ? 401 : r.status, pgCode: code });
 		}
@@ -157,7 +157,7 @@ function createAdapter({ config, http, errors, now = Date.now }) {
 			}
 			try { return { open: true, user: unwrap(r) }; }
 			catch (e) {
-				if (e && e.errorCode === "PIGALLERY2_ERROR" && e.pgCode === NOT_AUTHENTICATED) { return { open: false }; }
+				if (e && e.errorCode === "PIGALLERY2_ERROR" && (e.pgCode === NOT_AUTHENTICATED || e.pgCode === NOT_AUTHENTICATED_SHARING)) { return { open: false }; }
 				throw e;
 			}
 		},
