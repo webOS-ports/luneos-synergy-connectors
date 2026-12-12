@@ -137,7 +137,7 @@ test("login adds the account with nothing typed; the source is named Internet Ar
 	assert.strictEqual(t.requests.length, 0);
 	const s = await t.call("listSources", {});
 	assert.deepStrictEqual(s.sources.map((x) => [x.sourceId, x.provider, x.name, x.label, x.features]),
-		[["acc-ia", "archive", "Internet Archive", "Internet Archive", { search: true, progress: false, continueWatching: false, live: false }]]);
+		[["acc-ia", "archive", "Internet Archive", "Internet Archive", { search: true, progress: false, continueWatching: false, live: false, download: true }]]);
 	t.stop();
 });
 
@@ -243,6 +243,8 @@ test("a film: one title; resolve plays its h.264 MP4 no taller than asked, with 
 	assert.deepStrictEqual(r.stream, { url: IA + "/download/his_girl_friday/his_girl_friday.mp4", protocol: "progressive", mime: "video/mp4",
 		subtitles: [{ url: IA + "/download/his_girl_friday/his_girl_friday.asr.srt", format: "srt", default: false, label: "Automatic captions" }],
 		drm: null });
+	const dl = await t.call("resolveDownload", { sourceId: "acc-ia", itemId: "his_girl_friday" });
+	assert.deepStrictEqual([dl.download.url, dl.download.ext, dl.download.mime, dl.download.subtitles], [r.stream.url, "mp4", "video/mp4", r.stream.subtitles]);
 	const low = await t.call("resolve", { sourceId: "acc-ia", itemId: "his_girl_friday", prefer: { maxHeight: 360 } });
 	assert.strictEqual(low.stream.url, IA + "/download/his_girl_friday/his_girl_friday_512kb.mp4");
 	const tiny = await t.call("resolve", { sourceId: "acc-ia", itemId: "his_girl_friday", prefer: { maxHeight: 100 } });

@@ -84,7 +84,7 @@ function jellyfinRoutes(over = {}) {
 				{ Type: "Subtitle", Language: "ger", DeliveryMethod: "Embed" }] }] } })],
 		["GET", /\/Items\/(\w+)\?/, (r) => {
 			const id = /\/Items\/(\w+)\?/.exec(r.url)[1];
-			return items[id] ? { body: items[id] } : { status: 404, body: "" };
+			return items[id] ? { body: Object.assign({}, items[id], over.extra || {}) } : { status: 404, body: "" };
 		}],
 		["GET", /\/Items\?/, (r) => {
 			const u = new URL(r.url);
@@ -238,8 +238,8 @@ test("listSources: one per account, one per media server found, none for unknown
 		["acc-up|" + UDN, "upnp", "LuneOS test DLNA"],
 	]);
 	assert.deepStrictEqual(r.sources.map((s) => s.label), ["Home", "Tube", "LuneOS test DLNA"], "the name without its kind");
-	assert.deepStrictEqual(r.sources[0].features, { search: true, progress: true, continueWatching: true, live: false });
-	assert.deepStrictEqual(r.sources[2].features, { search: true, progress: false, continueWatching: false, live: false });
+	assert.deepStrictEqual(r.sources[0].features, { search: true, progress: true, continueWatching: true, live: false, download: true });
+	assert.deepStrictEqual(r.sources[2].features, { search: true, progress: false, continueWatching: false, live: false, download: true });
 	assert.match(r.sources[0].icon, /jellyfin-48x48\.png$/);
 	assert.strictEqual(t.ssdp.searches[0].st, "urn:schemas-upnp-org:service:ContentDirectory:1");
 	assert.ok(t.accountCalls.some((c) => c.uri.endsWith("/listAccounts") && c.args.capability === "Video"));
@@ -279,7 +279,7 @@ test("listSources: only the first waits for the network search; later ones answe
 
 test("only Videos may browse; anyone may sign in or list PeerTube instances", async () => {
 	const t = start({ routes: allRoutes() });
-	for (const m of ["listSources", "listSections", "listItems", "getItem", "search", "resolve", "reportProgress", "getInfo"]) {
+	for (const m of ["listSources", "listSections", "listItems", "getItem", "search", "resolve", "resolveDownload", "reportProgress", "getInfo"]) {
 		const r = await t.call(m, { sourceId: "acc-jf" }, STRANGER);
 		assert.strictEqual(r.returnValue, false, m);
 		assert.strictEqual(r.errorCode, "PERMISSION_DENIED", m);
@@ -388,6 +388,45 @@ test("Jellyfin: resolve gives the direct stream, WebVTT subtitles and the sessio
 	assert.strictEqual(body.DeviceProfile.TranscodingProfiles[0].Protocol, "hls");
 	assert.ok(!t.logs.some((l) => l.includes(TOKEN)), "no token in the log");
 	t.stop();
+});
+
+test("Jellyfin: resolveDownload is the file as the server has it, with no playback asked for", async () => {
+	let t = start({ routes: allRoutes({ jf: { extra: { MediaSources: [{ Id: "ms1", Container: "mkv,webm", Path: "/srv/Night Train.mkv" }] } } }) });
+	let r = await t.call("resolveDownload", { sourceId: "acc-jf", itemId: "m1" });
+	assert.deepStrictEqual(r.download, { url: JF + "/Videos/m1/stream?static=true&MediaSourceId=ms1&ApiKey=" + TOKEN, ext: "mkv", subtitles: [] });
+	assert.strictEqual(new URL(t.requests.find((x) => /\/Items\/m1\?/.test(x.url)).url).searchParams.get("Fields"), "MediaSources");
+	assert.ok(!t.requests.some((x) => /PlaybackInfo|Sessions/.test(x.url)), "no playback info, no session");
+	assert.ok(!t.logs.some((l) => l.includes(TOKEN)), "no token in the log");
+	assert.strictEqual((await t.call("resolveDownload", { sourceId: "acc-jf", itemId: "sh1" })).errorCode, "BAD_ARGS");
+	assert.strictEqual((await t.call("resolveDownload", { sourceId: "acc-jf", itemId: "nope" })).errorCode, "NOT_FOUND");
+	t.stop();
+	// A server that lists no media source: its default one, saved as MP4.
+	t = start({ routes: allRoutes() });
+	r = await t.call("resolveDownload", { sourceId: "acc-jf", itemId: "e1" });
+	assert.deepStrictEqual(r.download, { url: JF + "/Videos/e1/stream?static=true&ApiKey=" + TOKEN, ext: "mp4", subtitles: [] });
+	t.stop();
+	// What the server itself only streams from elsewhere is not a file to keep.
+	t = start({ routes: allRoutes({ jf: { extra: { MediaSources: [{ Id: "ms1", Container: "mp4", IsRemote: true }] } } }) });
+	assert.strictEqual((await t.call("resolveDownload", { sourceId: "acc-jf", itemId: "m1" })).errorCode, "NOT_SUPPORTED");
+	t.stop();
+});
+
+test("contract: a download is an http(s) link with an extension Videos lists", () => {
+	assert.strictEqual(C.download({ url: "ftp://x/a.mp4" }), null);
+	assert.strictEqual(C.download(null), null);
+	assert.deepStrictEqual(C.download({ url: "https://x.test/a/film.MKV?token=1" }), { url: "https://x.test/a/film.MKV?token=1", ext: "mkv", subtitles: [] });
+	assert.strictEqual(C.download({ url: "https://x.test/a/film.mkv", ext: "webm" }).ext, "webm", "the provider's word first");
+	assert.strictEqual(C.download({ url: "https://x.test/get?id=1", mime: "video/webm; codecs=vp9" }).ext, "webm");
+	assert.strictEqual(C.download({ url: "https://x.test/get?id=1" }).ext, "mp4");
+	for (const bad of ["../../etc", "sh", "exe", "m3u8", "", 7, "mp4/../x"]) {
+		assert.strictEqual(C.download({ url: "https://x.test/get", ext: bad }).ext, "mp4", String(bad));
+	}
+	assert.strictEqual(C.download({ url: "https://x.test/a.php" }).ext, "mp4");
+	assert.deepStrictEqual([C.extOf("Matroska"), C.extOf("mov,mp4,m4a,3gp"), C.extOf(".TS"), C.extOf("mpegts"), C.extOf("flac")], ["mkv", "mov", "ts", "ts", undefined]);
+	assert.deepStrictEqual(C.download({ url: "https://x.test/a.mp4", subtitles: [{ url: "https://x.test/a.srt", format: "srt", lang: "en" }, { url: "file:///etc/passwd" }] }).subtitles,
+		[{ url: "https://x.test/a.srt", format: "srt", default: false, lang: "en" }]);
+	assert.strictEqual(C.features({ download: 1 }).download, false);
+	assert.strictEqual(C.features({ download: true }).download, true);
 });
 
 test("Jellyfin: resolve takes the transcode when the server offers one, and resumes where the server says", async () => {
@@ -519,6 +558,18 @@ test("PeerTube: resolve takes the tallest MP4 that fits, else HLS; captions are 
 	r = await t.call("resolve", { sourceId: "acc-pt", itemId: "uu-1" });
 	assert.strictEqual(r.errorCode, "SERVER_ERROR");
 	assert.match(r.errorText, /preparing/);
+	t.stop();
+});
+
+test("PeerTube: resolveDownload is the MP4 resolve plays; a video that only streams is refused", async () => {
+	const t = start({ routes: allRoutes() });
+	let r = await t.call("resolveDownload", { sourceId: "acc-pt", itemId: "uu-1", prefer: { maxHeight: 1080 } });
+	assert.deepStrictEqual(r.download, { url: PT + "/f-1080.mp4", ext: "mp4", mime: "video/mp4",
+		subtitles: [{ url: PT + "/lazy-static/video-captions/c-en.vtt", format: "vtt", default: false, label: "English", lang: "en" }] });
+	r = await t.call("resolveDownload", { sourceId: "acc-pt", itemId: "uu-1", prefer: { maxHeight: 240 } });
+	assert.deepStrictEqual([r.returnValue, r.errorCode, r.errorText], [false, "NOT_SUPPORTED", "This video can only be streamed."]);
+	assert.strictEqual((await t.call("resolveDownload", { sourceId: "acc-pt" })).errorCode, "MISSING_ARGS");
+	assert.strictEqual((await t.call("resolveDownload", { sourceId: "acc-pt", itemId: "uu-x" })).errorCode, "NOT_FOUND");
 	t.stop();
 });
 

@@ -289,7 +289,7 @@ module.exports = {
 	},
 
 	features() {
-		return { search: true, progress: false, continueWatching: false, live: true };
+		return { search: true, progress: false, continueWatching: false, live: true, download: true };
 	},
 
 	async listSections() {

@@ -333,7 +333,7 @@ function createProvider() {
 		},
 
 		features() {
-			return { search: true, progress: false, continueWatching: false, live: false };
+			return { search: true, progress: false, continueWatching: false, live: false, download: true };
 		},
 
 		async listSections() {

@@ -142,7 +142,7 @@ func providerReady(id string) bool {
 	return true
 }
 
-// GET /providers -> {providers: [{id, name, browse?}]}
+// GET /providers -> {providers: [{id, name, browse?, download?}]}
 func handleProviders(w http.ResponseWriter, r *http.Request) {
 	type row struct {
 		ID   string `json:"id"`
@@ -150,6 +150,9 @@ func handleProviders(w http.ResponseWriter, r *http.Request) {
 		// Browse: the provider has a library to walk, artists to albums to
 		// tracks (libraryBrowser, browse.go). Left out when it has none.
 		Browse bool `json:"browse,omitempty"`
+		// Download: its tracks may be kept on the device (trackDownloader,
+		// trackdownload.go). Left out when they may not.
+		Download bool `json:"download,omitempty"`
 	}
 	// The servers of the user's Videos accounts, looked at again now and then.
 	refreshMediaAccounts(false)
@@ -160,7 +163,8 @@ func handleProviders(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		_, browse := p.(libraryBrowser)
-		out = append(out, row{ID: p.ID(), Name: p.Name(), Browse: browse})
+		_, download := p.(trackDownloader)
+		out = append(out, row{ID: p.ID(), Name: p.Name(), Browse: browse, Download: download})
 	}
 	providersMu.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -170,6 +174,7 @@ func handleProviders(w http.ResponseWriter, r *http.Request) {
 // GET /provider/<id>/search?q=&limit=
 // POST /provider/<id>/play  {trackId}
 // POST /provider/<id>/resolve  {trackId, format?} -> {url, format?, formats?}
+// POST /provider/<id>/download {trackId, title, artist, album, track, disc} -> {download}
 func handleProviderRoute(w http.ResponseWriter, r *http.Request) {
 	// path: /provider/<id>/<action>
 	rest := strings.TrimPrefix(r.URL.Path, "/provider/")
@@ -246,6 +251,11 @@ func handleProviderRoute(w http.ResponseWriter, r *http.Request) {
 			httpErr(w, http.StatusBadRequest, "trackId is required")
 			return
 		}
+		// A track that was downloaded plays from its file, with no network.
+		if file := tracks.fileURL(id, body.TrackID); file != "" {
+			writeJSON(w, map[string]interface{}{"url": file, "downloaded": true})
+			return
+		}
 		// With the URL go the format resolved and the others the track has, from a
 		// provider that has a choice (formatSelector); the client passes one of
 		// them back as format to switch.
@@ -266,6 +276,8 @@ func handleProviderRoute(w http.ResponseWriter, r *http.Request) {
 			Formats []string `json:"formats,omitempty"`
 			Preview string   `json:"preview,omitempty"`
 		}{url, formats.format, formats.formats, formats.preview})
+	case "download":
+		handleTrackDownload(w, r, p)
 	case "artists", "artist", "album", "albums":
 		handleBrowseRoute(w, r, p, action)
 	case "playlists", "playlist":
