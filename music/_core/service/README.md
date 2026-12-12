@@ -202,6 +202,37 @@ episodes played more than keepPlayedDays ago removed. New episodes found by
 the timed refresh give one notification (com.webos.notification/createToast,
 kept in the notification area, opening the app's podcasts) when notify is on.
 
+## Downloads
+
+`trackdownload.go`: a track of a service whose music may be kept, as a file in
+the device's music, where the media indexer finds it (it is then in the Music
+app's library as any other song):
+
+    /media/internal/Music/<artist>/<album>/<nn> <title>.<ext>
+
+A provider says so by implementing `trackDownloader`, and `/providers` marks it
+`"download": true`: Jellyfin, Emby and Plex (the file as the server has it),
+Subsonic (`download`, or `stream` for a user who may not download), the
+Internet Archive and Jamendo (not the tracks whose artist does not allow it,
+`audiodownload_allowed`). The services that only let their music be streamed
+(Spotify, Deezer, Tidal, Qobuz, Apple Music, YouTube, SoundCloud) and the radio
+are refused with 409.
+
+| Route | What |
+|---|---|
+| `POST /provider/<id>/download {trackId, title, artist, album, track, disc}` | `{download}`, queued; the names are what the file is called by |
+| `GET /downloads` | `{downloads, downloading}`: `{id ("<provider>:<trackId>"), provider, trackId, title, artist, album, state (queued, downloading, done, failed), progress (0..1), bytes, size, path, error, doneAt}`, those running first |
+| `POST /downloads/cancel {id}` | a queued, running or failed one is forgotten; a done one stays |
+| `POST /downloads/delete {id}` | its file is removed (and the album's and artist's folders it leaves empty) |
+
+`/provider/<id>/resolve` answers a downloaded track with its file
+(`{url: "file://...", downloaded: true}`) while the file is there. As for the
+podcasts: two at once, written as `.part` and renamed, refused with less than
+64 MiB free beside the file, queued again after a restart; the state is
+`downloads.json` in spotifyDataDir, and holds no address. Only a file this
+store wrote, still in the music folder, is ever removed or played; a done
+download whose file the user removed is forgotten.
+
 ## Browsing a library
 
 A provider with a library to walk implements `libraryBrowser` (`browse.go`),

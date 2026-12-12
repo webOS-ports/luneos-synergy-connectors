@@ -32,6 +32,9 @@ type jamendoTrack struct {
 	AlbumImage string `json:"album_image"`
 	Duration   int    `json:"duration"` // seconds
 	Audio      string `json:"audio"`    // direct MP3 stream URL
+	// The track's download, and whether its artist allows one.
+	AudioDownload        string `json:"audiodownload"`
+	AudioDownloadAllowed *bool  `json:"audiodownload_allowed"`
 }
 
 func (j *jamendoProvider) Search(ctx context.Context, query string, limit int) ([]providerTrack, error) {
@@ -79,6 +82,42 @@ func (j *jamendoProvider) StreamURL(ctx context.Context, trackID string) (string
 		return "", fmt.Errorf("jamendo: no audio for %s", trackID)
 	}
 	return results[0].Audio, nil
+}
+
+// downloadURL is the address a track is downloaded from (trackdownload.go):
+// its audiodownload, else what plays. Refused when the artist does not allow
+// downloads (audiodownload_allowed false).
+func (j *jamendoProvider) downloadURL(ctx context.Context, trackID string) (string, error) {
+	if trackID == "" {
+		return "", fmt.Errorf("no track id")
+	}
+	u := fmt.Sprintf("https://api.jamendo.com/v3.0/tracks/?client_id=%s&format=json&id=%s&audioformat=mp32",
+		j.clientID, url.QueryEscape(trackID))
+	body, err := httpGetString(ctx, u)
+	if err != nil {
+		return "", err
+	}
+	return jamendoDownloadOf([]byte(body), trackID)
+}
+
+func jamendoDownloadOf(body []byte, trackID string) (string, error) {
+	results, err := parseJamendoTracks(body)
+	if err != nil {
+		return "", err
+	}
+	if len(results) == 0 {
+		return "", fmt.Errorf("jamendo: no audio for %s", trackID)
+	}
+	t := results[0]
+	if t.AudioDownloadAllowed != nil && !*t.AudioDownloadAllowed {
+		return "", fmt.Errorf("jamendo: the artist does not allow this track to be downloaded")
+	}
+	for _, addr := range []string{t.AudioDownload, t.Audio} {
+		if strings.HasPrefix(addr, "https://") || strings.HasPrefix(addr, "http://") {
+			return addr, nil
+		}
+	}
+	return "", fmt.Errorf("jamendo: no audio for %s", trackID)
 }
 
 // jamendoHeaders is the "headers" object of every v3.0 API answer. A refused request
