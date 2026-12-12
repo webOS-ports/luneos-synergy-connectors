@@ -127,7 +127,7 @@ test("Emby: signs in at a server with no ProductName, and is listed as its own k
 	const wrong = await t.call("login", { templateId: "org.webosports.video.emby", server: EM, username: "alice", password: "no" }, AUTH);
 	assert.strictEqual(wrong.errorCode, "BAD_ARGS");
 	const src = (await t.call("listSources", {})).sources.find((s) => s.sourceId === "acc-em");
-	assert.deepStrictEqual([src.provider, src.label, src.features], ["emby", "Den", { search: true, progress: true, continueWatching: true, live: false }]);
+	assert.deepStrictEqual([src.provider, src.label, src.features], ["emby", "Den", { search: true, progress: true, continueWatching: true, live: false, download: true }]);
 	t.stop();
 });
 

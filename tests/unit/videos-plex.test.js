@@ -224,7 +224,7 @@ test("listSources: each server a plex.tv account reaches is a source; a server b
 	const r = await t.call("listSources", {});
 	assert.deepStrictEqual(r.sources.map((s) => [s.sourceId, s.name, s.provider]), [
 		[home, "Plex – Home", "plex"], ["acc-px|" + FRIEND_ID, "Plex – Friend's", "plex"], ["acc-pd", "Plex – Attic", "plex"]]);
-	assert.deepStrictEqual(r.sources[0].features, { search: true, progress: true, continueWatching: true, live: false });
+	assert.deepStrictEqual(r.sources[0].features, { search: true, progress: true, continueWatching: true, live: false, download: true });
 	t.stop();
 });
 
@@ -388,6 +388,20 @@ test("resolve: Plex's direct play is the file itself, with the place to start an
 		["1", "hls", "Generic", "lan", "1280x720", "/library/metadata/2"]);
 	assert.strictEqual(d.headers["X-Plex-Platform"], "Generic");
 	assert.match(q.get("X-Plex-Client-Profile-Extra"), /add-direct-play-profile\(type=videoProfile&container=mp4,mkv,mov,webm&videoCodec=h264&audioCodec=aac,mp3\)/);
+	t.stop();
+});
+
+test("resolveDownload: the part's own file, its container and subtitles; no decision asked, no session", async () => {
+	const t = start();
+	const r = await t.call("resolveDownload", { sourceId: home, itemId: "2", prefer: PREFER });
+	assert.deepStrictEqual(r.download, { url: LAN + "/library/parts/2/1/file.mkv?X-Plex-Token=" + TOKEN, ext: "mkv",
+		subtitles: [{ url: LAN + "/library/streams/5?X-Plex-Token=" + TOKEN, format: "srt", default: true, label: "English", lang: "eng" }] });
+	assert.ok(!t.requests.some((q) => /\/transcode\/|\/:\/timeline/.test(q.url)), "nothing converted, nothing reported");
+	// A file taller than this device plays is still the file.
+	assert.strictEqual((await t.call("resolveDownload", { sourceId: home, itemId: "9", prefer: PREFER })).download.url,
+		LAN + "/library/parts/9/1/file.mkv?X-Plex-Token=" + TOKEN);
+	assert.strictEqual((await t.call("resolveDownload", { sourceId: home, itemId: "3", prefer: PREFER })).errorCode, "BAD_ARGS");
+	assert.ok(!t.logs.some((l) => l.includes(TOKEN)), "no token in the log");
 	t.stop();
 });
 

@@ -8,6 +8,8 @@
  *   search    GET /Items?searchTerm=&Recursive=true
  *   play      POST /Items/{id}/PlaybackInfo with a device profile -> a direct link (static stream)
  *             or the HLS link Jellyfin transcodes to; external subtitles as WebVTT links
+ *   download  GET /Items/{id} with its MediaSources -> the same static link, of the file as the
+ *             server has it (no PlaybackInfo: nothing is converted, no playback starts)
  *   progress  POST /Sessions/Playing, /Sessions/Playing/Progress, /Sessions/Playing/Stopped
  * Every request carries the token in the Authorization header ("MediaBrowser ... Token=").
  * Links handed to Videos carry it as ApiKey, as Jellyfin's own PlaybackInfo links do; pictures
@@ -247,7 +249,7 @@ function createProvider(v) {
 		},
 
 		features() {
-			return { search: true, progress: true, continueWatching: true, live: false };
+			return { search: true, progress: true, continueWatching: true, live: false, download: true };
 		},
 
 		async listSections(ctx) {
@@ -368,6 +370,22 @@ function createProvider(v) {
 				url, protocol, mime: protocol === "hls" ? "application/x-mpegURL" : undefined, subtitles,
 				startMs: Math.round((ud.PlaybackPositionTicks || 0) / TICKS_PER_MS) || undefined,
 				session,
+			};
+		},
+
+		// The file as the server has it, whatever this device plays: the static link of its
+		// first media source, with that source's container as the extension.
+		async download(ctx, { itemId }) {
+			const c = ctx.creds;
+			const meta = await api(ctx, "GET", v.item(c.userId, itemId), { query: { userId: c.userId, Fields: "MediaSources" } });
+			if (!PLAYABLE.includes(meta.Type)) { throw new CloudError("BAD_ARGS", "This is not a video."); }
+			const src = (meta.MediaSources || [])[0] || {};
+			if (src.IsRemote === true) { throw new CloudError("NOT_SUPPORTED", "This video can only be streamed."); }
+			return {
+				url: c.server + "/Videos/" + encodeURIComponent(itemId) + "/stream?static=true" +
+					(src.Id ? "&MediaSourceId=" + encodeURIComponent(src.Id) : "") + "&" + v.linkKey + "=" + encodeURIComponent(c.accessToken),
+				ext: C.extOf(src.Container) || C.extOf(meta.Container) || undefined,
+				subtitles: [],
 			};
 		},
 

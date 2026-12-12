@@ -9,13 +9,15 @@
  *     needsToken,                          // the account's credentials carry an accessToken
  *     login(args, deps)                    -> { username, alias, credentials: { common } }
  *     sources?(ctx)                        -> [{ id, name }]   (default: one source, the account)
- *     features(ctx)                        -> { search, progress, continueWatching, live }
+ *     features(ctx)                        -> { search, progress, continueWatching, live, download }
  *     listSections(ctx)                    -> [section]
  *     listItems(ctx, { sectionId, parentId, cursor, limit }) -> { items, nextCursor }
  *     getItem(ctx, { itemId })             -> item, with children (items) for a show or season
  *     search?(ctx, { query, cursor, limit }) -> { items, nextCursor }
  *     continueWatching?(ctx, { limit })    -> { items }  (default: listItems of section "continue")
  *     resolve(ctx, { itemId, prefer })     -> stream
+ *     download?(ctx, { itemId, prefer })   -> download: the file itself, to keep on the device
+ *                                             (default: resolve's stream, when it is one file)
  *     reportProgress?(ctx, { itemId, positionMs, durationMs, state, session })
  *     extraMethods?: { name: { handler(params, deps), allow? } } }
  *
@@ -83,6 +85,16 @@ function asServiceError(e) {
 function limitOf(v) {
 	const n = typeof v === "number" && isFinite(v) ? Math.floor(v) : DEFAULT_LIMIT;
 	return Math.max(1, Math.min(MAX_LIMIT, n));
+}
+
+// What Videos would like of a stream, with what it takes when it says nothing.
+function preferOf(raw) {
+	const prefer = raw && typeof raw === "object" ? raw : {};
+	return {
+		maxHeight: C.count(prefer.maxHeight) || 720,
+		codecs: Array.isArray(prefer.codecs) ? prefer.codecs.filter((c) => typeof c === "string") : ["h264"],
+		audioCodecs: Array.isArray(prefer.audioCodecs) ? prefer.audioCodecs.filter((c) => typeof c === "string") : ["aac", "mp3"],
+	};
 }
 
 function createVideos({ config, providers, call, http, ssdp = null, log = console, random = crypto.randomBytes, fanOutMs = FAN_OUT_MS,
@@ -331,14 +343,32 @@ function createVideos({ config, providers, call, http, ssdp = null, log = consol
 		resolve: catalogue("resolve", 45000, async (p, ctx, params) => {
 			const itemId = C.text(params.itemId, 512);
 			if (!itemId) { throw new CloudError("MISSING_ARGS", "need itemId"); }
-			const prefer = params.prefer && typeof params.prefer === "object" ? params.prefer : {};
-			const s = C.stream(await p.resolve(ctx, { itemId, prefer: {
-				maxHeight: C.count(prefer.maxHeight) || 720,
-				codecs: Array.isArray(prefer.codecs) ? prefer.codecs.filter((c) => typeof c === "string") : ["h264"],
-				audioCodecs: Array.isArray(prefer.audioCodecs) ? prefer.audioCodecs.filter((c) => typeof c === "string") : ["aac", "mp3"],
-			} }));
+			const s = C.stream(await p.resolve(ctx, { itemId, prefer: preferOf(params.prefer) }));
 			if (!s) { throw new CloudError(C.ERRORS.SERVER_ERROR, "The server gave no way to play this."); }
 			return { stream: s };
+		}),
+
+		// { sourceId, itemId, prefer? } -> { download: { url, ext, mime?, subtitles } }
+		// The link of a video as one file, for Videos to keep on the device (the download manager
+		// fetches it). A provider's own download() gives the file as the server has it; without
+		// one it is what resolve plays, when that is one file: a stream cut in pieces (HLS, DASH)
+		// or a live one is not a file to keep.
+		resolveDownload: catalogue("resolveDownload", 45000, async (p, ctx, params) => {
+			if (!p.features(ctx).download) { throw new CloudError("NOT_SUPPORTED", "This source's videos cannot be downloaded."); }
+			const itemId = C.text(params.itemId, 512);
+			if (!itemId) { throw new CloudError("MISSING_ARGS", "need itemId"); }
+			const prefer = preferOf(params.prefer);
+			let raw;
+			if (typeof p.download === "function") {
+				raw = await p.download(ctx, { itemId, prefer });
+			} else {
+				const s = C.stream(await p.resolve(ctx, { itemId, prefer }));
+				if (s && s.protocol !== "progressive") { throw new CloudError("NOT_SUPPORTED", "This video can only be streamed."); }
+				raw = s;
+			}
+			const d = C.download(raw);
+			if (!d) { throw new CloudError(C.ERRORS.SERVER_ERROR, "The server gave no file to download."); }
+			return { download: d };
 		}),
 
 		reportProgress: catalogue("reportProgress", 20000, async (p, ctx, params) => {
