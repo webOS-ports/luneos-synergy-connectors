@@ -173,6 +173,7 @@ func main() {
 	serveLibrespotOAuth()   // end of librespot's sign-in (librespotauth.go)
 	loadYtToken()           // reload a persisted YouTube OAuth token, if any
 	startPodcasts()         // subscriptions, their refresh and downloads (podcasts.go)
+	startTrackDownloads()   // the tracks kept on the device (trackdownload.go)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/login", handleLoginRedirect) // short URL to type in the browser
@@ -230,6 +231,7 @@ func main() {
 	mux.HandleFunc("/player/volume", withCORS(handlePlayerVolume))
 	mux.HandleFunc("/player/status", withCORS(handlePlayerStatus))
 	registerPodcastRoutes(mux) // /podcasts/... (podcasts.go)
+	registerTrackRoutes(mux)   // /downloads... (trackdownload.go)
 
 	ln, err := newRawAcceptListener(*addr)
 	if err != nil {

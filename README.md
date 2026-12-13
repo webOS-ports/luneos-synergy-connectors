@@ -72,6 +72,7 @@ Videos (org.webosports.app.videoplayer) lists every account with the capability
 | `searchAll` | `query`, `limit` (per source, 10), `sourceIds` (else every source) | `results`: `{sourceId, items, nextCursor}` for each source that can search and found something, in source order; `failed`: `{sourceId, errorCode, errorText}` |
 | `continueWatching` | `limit` (20), `sourceIds` (else every source) | `items`: what was being watched on the sources that keep a place, each with its `sourceId`, the last watched (`lastPlayedAt`) first; `failed` as above |
 | `resolve` | `sourceId`, `itemId`, `prefer {maxHeight, codecs, audioCodecs}` | `stream {url, protocol, subtitles, startMs, session, drm: null}` |
+| `resolveDownload` | `sourceId`, `itemId`, `prefer` as `resolve` | `download {url, ext, mime, subtitles}`: the video as one file, for Videos to keep on the device |
 | `reportProgress` | `sourceId`, `itemId`, `positionMs`, `durationMs`, `state`, `session` | – (Emby, Jellyfin and Plex keep their place) |
 | `login` | `templateId` and what the sign-in app asked for | the account (the validator) |
 | `searchPeerTubeInstances` | `query` | healthy, non-NSFW instances from instances.joinpeertube.org |
@@ -84,6 +85,16 @@ http(s) only, and a stream's link can carry the server's token (Jellyfin's
 `ApiKey`, Emby's `api_key`, Plex's `X-Plex-Token`, an IPTV list's user name and password) - the service never logs links or credentials. Errors: `AUTH_EXPIRED`,
 `NOT_FOUND`, `SERVER_UNREACHABLE`, `SERVER_ERROR`, `NO_SOURCE`, `DRM_REQUIRED`,
 `GEO_BLOCKED`, besides _cloudcore's.
+
+A source whose `features.download` is true has videos that can be kept on the device:
+`resolveDownload` gives the link of one file and the extension to save it with (one of the
+containers Videos lists), and Videos hands the link to the download manager
+(`com.webos.service.downloadmanager`), so the service transfers nothing itself. Jellyfin, Emby and
+Plex give the file as the server has it (Jellyfin's and Emby's static link, Plex's part), with no
+playback asked for or started; the Internet Archive, PeerTube, the Mediatheks and UPnP servers
+give what `resolve` plays when that is one file. A video that only comes cut in pieces (HLS, DASH)
+or live is `NOT_SUPPORTED`, and so is every video of the sources that are only streams (M3U
+playlists, Owncast, YouTube).
 
 `searchAll` and `continueWatching` ask the sources at once, each within 8 seconds; one that fails
 or is slow is answered in `failed`, and the others still come.

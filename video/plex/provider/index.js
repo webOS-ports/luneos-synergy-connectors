@@ -386,7 +386,7 @@ module.exports = {
 	},
 
 	features() {
-		return { search: true, progress: true, continueWatching: true, live: false };
+		return { search: true, progress: true, continueWatching: true, live: false, download: true };
 	},
 
 	async listSections(ctx) {
@@ -487,6 +487,22 @@ module.exports = {
 			startMs: typeof meta.viewOffset === "number" && meta.viewOffset > 0 ? meta.viewOffset : undefined,
 			session: { id: session, method, durationMs: typeof meta.duration === "number" ? meta.duration : 0 },
 		};
+	},
+
+	// The file as the server has it (the part's own key), whatever this device plays: no
+	// decision is asked for and no session starts.
+	async download(ctx, { itemId }) {
+		const { s, r } = await api(ctx, "/library/metadata/" + encodeURIComponent(itemId));
+		const meta = (containerOf(r).Metadata || [])[0];
+		if (!meta) { throw new CloudError("NOT_FOUND", "Not found on the server."); }
+		if (!PLAYABLE.includes(meta.type)) { throw new CloudError("BAD_ARGS", "This is not a video."); }
+		const media = (meta.Media || [])[0] || {};
+		const p0 = Array.isArray(media.Part) ? media.Part[0] : null;
+		if (!p0 || typeof p0.key !== "string" || p0.key.charAt(0) !== "/") {
+			throw new CloudError("SERVER_ERROR", "Plex has no file of this video to download.");
+		}
+		return { url: linkOf(s, p0.key), ext: C.extOf(p0.container) || C.extOf(media.container) || undefined,
+			subtitles: subtitlesOf(s, meta) };
 	},
 
 	async reportProgress(ctx, { itemId, positionMs, durationMs, state, session }) {

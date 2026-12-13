@@ -144,7 +144,7 @@ test("listSources: search and live, no progress; the account's own icon", async 
 	const t = start();
 	const r = await t.call("listSources", {});
 	const s = r.sources.find((x) => x.sourceId === "acc-mt");
-	assert.deepStrictEqual(s.features, { search: true, progress: false, continueWatching: false, live: true });
+	assert.deepStrictEqual(s.features, { search: true, progress: false, continueWatching: false, live: true, download: true });
 	assert.deepStrictEqual([s.provider, s.name, s.label], ["mediathek", "Mediathek", "Mediathek"]);
 	assert.match(s.icon, /mediathek-48x48\.png$/);
 	t.stop();
@@ -377,6 +377,11 @@ test("resolve: the tallest link no taller than wanted, by the size the link name
 	const at = async (itemId, maxHeight) => (await t.call("resolve", { sourceId: "acc-mt", itemId,
 		prefer: maxHeight === undefined ? undefined : { maxHeight } })).stream;
 	assert.match((await at("ard-1")).url, /_1280x720-50p-3200kbit\.mp4$/, "720 when Videos says nothing");
+	// A programme is a file to keep, at the size asked for; a live channel is not.
+	const dl = await t.call("resolveDownload", { sourceId: "acc-mt", itemId: "ard-1", prefer: { maxHeight: 1080 } });
+	assert.match(dl.download.url, /_1920x1080-/);
+	assert.strictEqual(dl.download.ext, "mp4");
+	assert.strictEqual((await t.call("resolveDownload", { sourceId: "acc-mt", itemId: "live-ard" })).errorCode, "NOT_SUPPORTED");
 	assert.match((await at("ard-1", 1080)).url, /_1920x1080-/);
 	assert.match((await at("ard-1", 2160)).url, /_1920x1080-/);
 	assert.match((await at("ard-1", 480)).url, /_640x360-/);

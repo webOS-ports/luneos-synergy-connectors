@@ -263,6 +263,9 @@ test("resolve: the entry's link with its protocol; getItem; an entry gone from t
 	assert.strictEqual((await t.call("resolve", { sourceId: "acc-m3", itemId: byTitle("Sport, \"Extra\" Live") })).stream.protocol, "progressive");
 	const got = await t.call("getItem", { sourceId: "acc-m3", itemId: byTitle("A Film") });
 	assert.strictEqual(got.item.title, "A Film");
+	// Channels are not files to keep.
+	const dl = await t.call("resolveDownload", { sourceId: "acc-m3", itemId: byTitle("Sport, \"Extra\" Live") });
+	assert.deepStrictEqual([dl.errorCode, dl.errorText], ["NOT_SUPPORTED", "This source's videos cannot be downloaded."]);
 	const gone = await t.call("resolve", { sourceId: "acc-m3", itemId: "0000" });
 	assert.strictEqual(gone.errorCode, "NOT_FOUND");
 	assert.strictEqual((await t.call("getItem", { sourceId: "acc-m3", itemId: "0000" })).returnValue, false);
@@ -298,7 +301,7 @@ test("listSources shows the playlist with live and search, and no progress", asy
 	const t = start();
 	const r = await t.call("listSources", {});
 	const s = r.sources.find((x) => x.sourceId === "acc-m3");
-	assert.deepStrictEqual(s.features, { search: true, progress: false, continueWatching: false, live: true });
+	assert.deepStrictEqual(s.features, { search: true, progress: false, continueWatching: false, live: true, download: false });
 	assert.strictEqual(s.provider, "m3u");
 	assert.strictEqual(s.label, "iptv.example:8080 · get.php");
 	assert.strictEqual(r.sources.find((x) => x.sourceId === "acc-m4").label, "Flat");

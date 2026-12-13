@@ -71,7 +71,7 @@ test("login checks the Music service has YouTube, and adds the account with noth
 	assert.deepStrictEqual(t.requests.map((q) => [q.method, q.url]), [["GET", MUSIC + "/providers"]]);
 	const s = await t.call("listSources", {});
 	assert.deepStrictEqual(s.sources.map((x) => [x.sourceId, x.provider, x.name, x.features]),
-		[["acc-yt", "youtube", "YouTube", { search: true, progress: false, continueWatching: false, live: true }]]);
+		[["acc-yt", "youtube", "YouTube", { search: true, progress: false, continueWatching: false, live: true, download: false }]]);
 	t.stop();
 });
 

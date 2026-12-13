@@ -201,8 +201,8 @@ test("sources: a server cannot be searched, the directory can; both are live", a
 	const t = start();
 	const r = await t.call("listSources", {});
 	assert.deepStrictEqual(r.sources.map((s) => [s.sourceId, s.name, s.label, s.provider, s.features]), [
-		["acc-oc", "Funk Radio (live.example)", "Funk Radio", "owncast", { search: false, progress: false, continueWatching: false, live: true }],
-		["acc-dir", "Owncast Directory", "Owncast Directory", "owncast", { search: true, progress: false, continueWatching: false, live: true }],
+		["acc-oc", "Funk Radio (live.example)", "Funk Radio", "owncast", { search: false, progress: false, continueWatching: false, live: true, download: false }],
+		["acc-dir", "Owncast Directory", "Owncast Directory", "owncast", { search: true, progress: false, continueWatching: false, live: true, download: false }],
 	]);
 	assert.strictEqual(t.requests.length, 0, "listing the sources asks no server");
 	assert.strictEqual((await t.call("search", { sourceId: "acc-oc", query: "funk" })).errorCode, "NOT_SUPPORTED");

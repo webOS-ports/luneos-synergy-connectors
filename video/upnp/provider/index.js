@@ -279,7 +279,7 @@ function createProvider() {
 			const s = ctx && ctx.sub ? dir.peek(ctx.sub) : null;
 			// Not asked yet (the service started again since): say yes, and let search() ask.
 			const search = !s || !Array.isArray(s.searchCaps) || canSearch(s.searchCaps);
-			return { search, progress: false, continueWatching: false, live: false };
+			return { search, progress: false, continueWatching: false, live: false, download: true };
 		},
 
 		async listSections(ctx) {

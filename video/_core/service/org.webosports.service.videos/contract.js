@@ -10,6 +10,8 @@
  *             playable, hasChildren, webUrl?, lastPlayedAt? (ISO time the user last watched it) }
  *   stream  { url, protocol: "hls" | "dash" | "progressive", mime?, subtitles: [{ url, label, lang,
  *             format: "srt" | "vtt", default }], startMs?, expiresAt?, session?, drm: null }
+ *   download { url, ext, mime?, subtitles: as a stream's }: one file to keep on the device, `ext`
+ *             its extension (no dot, one of DOWNLOAD_EXTS)
  *
  * Links (artwork, stream, subtitles, webUrl) must be http or https: Videos loads them as they are,
  * with no headers, so a provider that needs a token puts it in the link.
@@ -20,6 +22,13 @@ const KINDS = ["collection", "show", "season", "episode", "movie", "video", "cha
 const LAYOUTS = ["row", "grid"];
 const PROTOCOLS = ["hls", "dash", "progressive"];
 const SUBTITLE_FORMATS = ["srt", "vtt"];
+// The extensions a download is saved with: the containers Videos lists in its library.
+const DOWNLOAD_EXTS = ["mp4", "m4v", "mov", "3gp", "mkv", "webm", "avi", "mpg", "mpeg", "ts", "m2ts", "mts", "ogv", "flv", "wmv", "asf"];
+// What servers call them otherwise (Jellyfin's and Plex's container names), and the types.
+const EXT_ALIASES = { matroska: "mkv", mpegts: "ts", quicktime: "mov", ogg: "ogv", "3gpp": "3gp" };
+const MIME_EXTS = { "video/mp4": "mp4", "video/x-m4v": "m4v", "video/quicktime": "mov", "video/3gpp": "3gp",
+	"video/x-matroska": "mkv", "video/webm": "webm", "video/x-msvideo": "avi", "video/avi": "avi", "video/mpeg": "mpg",
+	"video/mp2t": "ts", "video/ogg": "ogv", "video/x-flv": "flv", "video/x-ms-wmv": "wmv", "video/x-ms-asf": "asf" };
 const MAX_TEXT = 4000;
 
 // The error codes the service answers with, beyond _cloudcore's (MISSING_ARGS, BAD_ARGS,
@@ -123,12 +132,7 @@ function stream(raw) {
 	if (!raw || typeof raw !== "object" || !isLink(raw.url)) { return null; }
 	const out = { url: raw.url, protocol: PROTOCOLS.includes(raw.protocol) ? raw.protocol : "progressive" };
 	pick(out, "mime", text(raw.mime, 100));
-	out.subtitles = (Array.isArray(raw.subtitles) ? raw.subtitles : []).filter((s) => s && isLink(s.url)).map((s) => {
-		const sub = { url: s.url, format: SUBTITLE_FORMATS.includes(s.format) ? s.format : "vtt", default: s.default === true };
-		pick(sub, "label", text(s.label, 100));
-		pick(sub, "lang", text(s.lang, 20));
-		return sub;
-	});
+	out.subtitles = subtitles(raw.subtitles);
 	pick(out, "startMs", count(raw.startMs));
 	if (typeof raw.expiresAt === "string" && !isNaN(Date.parse(raw.expiresAt))) { out.expiresAt = raw.expiresAt; }
 	// Opaque to Videos: handed back with reportProgress so the provider knows the playback.
@@ -137,6 +141,41 @@ function stream(raw) {
 		if (s.length <= 2048) { out.session = JSON.parse(s); }
 	}
 	out.drm = null;
+	return out;
+}
+
+function subtitles(list) {
+	return (Array.isArray(list) ? list : []).filter((s) => s && isLink(s.url)).map((s) => {
+		const sub = { url: s.url, format: SUBTITLE_FORMATS.includes(s.format) ? s.format : "vtt", default: s.default === true };
+		pick(sub, "label", text(s.label, 100));
+		pick(sub, "lang", text(s.lang, 20));
+		return sub;
+	});
+}
+
+// A name a server gave for a container ("mkv", "Matroska", "mov,mp4,m4a": the first that is one),
+// as an extension of DOWNLOAD_EXTS; nothing for what is not one.
+function extOf(v) {
+	if (typeof v !== "string") { return undefined; }
+	for (const part of v.toLowerCase().split(",")) {
+		const e = part.trim().replace(/^\./, "");
+		const known = EXT_ALIASES[e] || e;
+		if (DOWNLOAD_EXTS.includes(known)) { return known; }
+	}
+	return undefined;
+}
+
+// A file to keep: the extension the provider gave, else the one its link ends in, else its
+// type's, else mp4.
+function download(raw) {
+	if (!raw || typeof raw !== "object" || !isLink(raw.url)) { return null; }
+	const mime = text(raw.mime, 100);
+	let fromLink;
+	try { fromLink = extOf((/\.([a-z0-9]{2,5})$/i.exec(new URL(raw.url).pathname) || [])[1]); } catch (e) { fromLink = undefined; }
+	const out = { url: raw.url,
+		ext: extOf(raw.ext) || fromLink || (mime && MIME_EXTS[mime.toLowerCase().split(";")[0].trim()]) || "mp4" };
+	pick(out, "mime", mime);
+	out.subtitles = subtitles(raw.subtitles);
 	return out;
 }
 
@@ -175,8 +214,10 @@ function features(raw) {
 		progress: raw.progress === true,
 		continueWatching: raw.continueWatching === true,
 		live: raw.live === true,
+		// Its videos can be kept on the device (resolveDownload).
+		download: raw.download === true,
 	};
 }
 
-module.exports = { KINDS, LAYOUTS, PROTOCOLS, CAST_STATES, ERRORS, isLink, text, count, section, item, items, page, stream,
-	features, renderer, castState, cursor, when };
+module.exports = { KINDS, LAYOUTS, PROTOCOLS, DOWNLOAD_EXTS, CAST_STATES, ERRORS, isLink, text, count, section, item, items, page, stream,
+	download, extOf, features, renderer, castState, cursor, when };
