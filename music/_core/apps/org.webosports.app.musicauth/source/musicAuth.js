@@ -103,7 +103,7 @@ enyo.kind({
 					]}
 				]},
 				{ name: "serverGroup", showing: false, kind: "RowGroup", caption: "SERVER", className: "accounts-group", components: [
-					{ kind: "Input", name: "server", hint: "nas.local:4533", spellcheck: false,
+					{ kind: "Input", name: "server", inputType: "url", hint: "nas.local:4533", spellcheck: false,
 					  autocorrect: false, autoWordComplete: false, autoCapitalize: "lowercase", oninput: "validateInput" }
 				]},
 				{ name: "userGroup", showing: false, kind: "RowGroup", caption: "USERNAME", className: "accounts-group", components: [

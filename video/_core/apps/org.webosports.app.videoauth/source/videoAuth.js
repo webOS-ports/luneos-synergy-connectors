@@ -127,7 +127,7 @@ enyo.kind({
 			{ className: "box-center", components: [
 				{ name: "bodyText", className: "accounts-body-text videoauth-note" },
 				{ name: "serverGroup", kind: "RowGroup", caption: "SERVER", className: "accounts-group", showing: false, components: [
-					{ kind: "Input", name: "server", spellcheck: false, autocorrect: false, autoWordComplete: false,
+					{ kind: "Input", name: "server", inputType: "url", spellcheck: false, autocorrect: false, autoWordComplete: false,
 						autoCapitalize: "lowercase", hint: "Address" }
 				]},
 				{ name: "catalogGroup", kind: "RowGroup", caption: "CHANNELS", className: "accounts-group", showing: false, components: [
@@ -136,7 +136,7 @@ enyo.kind({
 				]},
 				{ name: "catalogNote", showing: false, className: "videoauth-note", content: "" },
 				{ name: "urlGroup", kind: "RowGroup", caption: "PLAYLIST ADDRESS", className: "accounts-group", showing: false, components: [
-					{ kind: "Input", name: "url", spellcheck: false, autocorrect: false, autoWordComplete: false,
+					{ kind: "Input", name: "url", inputType: "url", spellcheck: false, autocorrect: false, autoWordComplete: false,
 						autoCapitalize: "none", hint: "http://iptv.example.com/playlist.m3u" }
 				]},
 				{ name: "nameGroup", kind: "RowGroup", caption: "NAME (OPTIONAL)", className: "accounts-group", showing: false, components: [

@@ -47,7 +47,7 @@ enyo.kind({
 					{ caption: "ownCloud", value: "owncloud" },
 					{ caption: "Other WebDAV server", value: "webdav" }
 				]},
-				{ kind: "Input", name: "serverField", spellcheck: false, autoCapitalize: "lowercase",
+				{ kind: "Input", name: "serverField", inputType: "url", spellcheck: false, autoCapitalize: "lowercase",
 					style: "width:100%; margin-top:8px;" },
 				{ kind: "Input", name: "userField", hint: "User name", spellcheck: false, autoCapitalize: "lowercase",
 					style: "width:100%; margin-top:8px;" },

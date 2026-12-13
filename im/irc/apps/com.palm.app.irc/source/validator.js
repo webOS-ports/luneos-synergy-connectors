@@ -23,7 +23,7 @@ enyo.kind({
 		{ kind: "Scroller", flex: 1, components: [
 			{ name: "box", className: "box-center", components: [
 				{ kind: "RowGroup", caption: "SERVER", className: "accounts-group", components: [
-					{ kind: "Input", name: "server", hint: "irc.libera.chat", spellcheck: false, autocorrect: false,
+					{ kind: "Input", name: "server", inputType: "url", hint: "irc.libera.chat", spellcheck: false, autocorrect: false,
 						autoWordComplete: false, autoCapitalize: "lowercase", oninput: "validateInput" },
 					{ kind: "Input", name: "port", hint: "6697", inputType: "number", spellcheck: false,
 						autoWordComplete: false, oninput: "validateInput" }
