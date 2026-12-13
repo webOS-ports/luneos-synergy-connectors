@@ -21,7 +21,7 @@ enyo.kind({
 					content: "Connect your PhotoPrism server: its albums and folders show up in Photos. " +
 						"Your password is used once to make an app password for this device, which is all that is kept. " +
 						"With two-factor sign-in, make an app password in PhotoPrism (Settings → Account → Apps and Devices) and enter that instead." },
-				{ kind: "Input", name: "serverField", hint: "Server (e.g. photos.example.org, or http://192.168.1.5:2342)",
+				{ kind: "Input", name: "serverField", inputType: "url", hint: "Server (e.g. photos.example.org, or http://192.168.1.5:2342)",
 					spellcheck: false, autoCapitalize: "lowercase", style: "width:100%;" },
 				{ kind: "Input", name: "userField", hint: "User name",
 					spellcheck: false, autoCapitalize: "lowercase", style: "width:100%; margin-top:8px;" },

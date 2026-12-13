@@ -20,7 +20,7 @@ enyo.kind({
 				{ className: "accounts-body-text", style: "line-height:1.5; padding-bottom:10px;",
 					content: "Connect your Immich server. Make an API key in Immich under Account Settings → API Keys " +
 						"(it needs album.read, asset.read, asset.view, asset.download and user.read) and enter it here with the server's address." },
-				{ kind: "Input", name: "serverField", hint: "Server (e.g. photos.example.org, or http://192.168.1.5:2283)",
+				{ kind: "Input", name: "serverField", inputType: "url", hint: "Server (e.g. photos.example.org, or http://192.168.1.5:2283)",
 					spellcheck: false, autoCapitalize: "lowercase", style: "width:100%;" },
 				{ kind: "PasswordInput", revealable: true, name: "keyField", hint: "API key",
 					spellcheck: false, style: "width:100%; margin-top:8px;" },

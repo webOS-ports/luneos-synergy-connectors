@@ -50,3 +50,24 @@ test("every Enyo kind in the apps is a name Enyo can find", () => {
 	}
 	assert.deepStrictEqual(bad, []);
 });
+
+// A server's address is typed into a URL field. As plain text the keyboard takes it for prose
+// and puts a space after each period, so "irc.libera.chat" came out as "irc. libera. chat".
+// An Input named for a server or a URL says inputType: "url", which the keyboard leaves alone.
+const ADDRESS_INPUT = /kind:\s*"Input"[^{}]*?\bname:\s*"(server|serverField|url)"[^{}]*\}/g;
+
+test("every Enyo Input for a server or URL in the apps is inputType url", () => {
+	const bad = [];
+	let found = 0;
+	for (const file of sources(ROOT)) {
+		const src = fs.readFileSync(file, "utf8");
+		for (const m of src.matchAll(ADDRESS_INPUT)) {
+			found++;
+			if (!/\binputType:\s*"url"/.test(m[0])) {
+				bad.push(`${path.relative(ROOT, file)}:${src.slice(0, m.index).split("\n").length} ${m[1]}`);
+			}
+		}
+	}
+	assert.ok(found > 0, "no server or URL Input found: the pattern no longer matches the apps");
+	assert.deepStrictEqual(bad, []);
+});

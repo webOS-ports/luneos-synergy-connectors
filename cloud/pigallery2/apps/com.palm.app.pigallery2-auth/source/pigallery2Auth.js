@@ -22,7 +22,7 @@ enyo.kind({
 					content: "Connect your PiGallery2 server: its folders, and the folders in them, show up in Photos as albums. " +
 						"The password is kept with the account on this device. " +
 						"Leave the user name and password empty for a gallery that needs no sign-in." },
-				{ kind: "Input", name: "serverField", hint: "Server (e.g. gallery.example.org, or http://192.168.1.5)",
+				{ kind: "Input", name: "serverField", inputType: "url", hint: "Server (e.g. gallery.example.org, or http://192.168.1.5)",
 					spellcheck: false, autoCapitalize: "lowercase", style: "width:100%;" },
 				{ kind: "Input", name: "userField", hint: "User name",
 					spellcheck: false, autoCapitalize: "lowercase", style: "width:100%; margin-top:8px;" },
