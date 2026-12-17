@@ -152,6 +152,7 @@ pub const CALL_STATE_DECLINED: u32 = 2;
 pub const CALL_STATE_BUSY: u32 = 3;
 pub const CALL_STATE_ACTIVE: u32 = 4; // peer answered OUR outgoing call -> connected
 pub const CALL_STATE_DIALING: u32 = 5; // we placed an outgoing call (Offer sent) -> ringing peer
+pub const CALL_STATE_FAILED: u32 = 7; // our call could not be placed (6 is call.c's local ANSWERED)
 
 // Forward an incoming Signal CallMessage to the stock Phone app (ring / clear). Signaling only:
 // there is no media yet, so this is presence of a call, not a connected call.
