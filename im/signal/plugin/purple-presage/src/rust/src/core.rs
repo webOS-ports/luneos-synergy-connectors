@@ -293,7 +293,7 @@ async fn run<C: presage::store::Store + 'static>(
                                 account,
                                 Some(callee_str.clone()),
                                 None,
-                                crate::bridge::CALL_STATE_ENDED,
+                                crate::bridge::CALL_STATE_FAILED,
                                 0,
                             );
                             return Ok(true);

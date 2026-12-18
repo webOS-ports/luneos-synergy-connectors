@@ -41,6 +41,7 @@ static void sigcLog(const char *fmt, ...)
 #define SIG_CALL_DECLINED 2u
 #define SIG_CALL_BUSY     3u
 #define SIG_CALL_ACTIVE   4u   /* peer answered OUR outgoing call -> connected */
+#define SIG_CALL_FAILED   7u   /* our call could not be placed: the number is not on Signal */
 #define SIG_CALL_DIALING  5u   /* we placed an outgoing call (Offer sent) -> ringing peer */
 #define SIG_CALL_ANSWERED 6u   /* LOCAL-only: user tapped Answer on an INCOMING call (cb_answer);
                                 * flip the line to active + route audio, keep origin=incoming. Not
@@ -369,6 +370,10 @@ static gboolean call_state_apply(gpointer data)
             break;
         case SIG_CALL_BUSY:
             set_str(&g_state, "disconnected"); set_str(&g_cause, "busy");
+            break;
+        case SIG_CALL_FAILED:
+            /* Never reached the peer. "normal" made the Phone app say the call had ended. */
+            set_str(&g_state, "disconnected"); set_str(&g_cause, "failed");
             break;
         case SIG_CALL_ENDED:
         default:
