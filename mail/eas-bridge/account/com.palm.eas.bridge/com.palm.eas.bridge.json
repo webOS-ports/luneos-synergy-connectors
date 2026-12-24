@@ -23,6 +23,17 @@
 				"onEnabled": "palm://com.palm.eas/accountEnabled",
 				"onCredentialsChanged": "palm://com.palm.eas/accountUpdated",
 				"subKind": "com.palm.email.eas:1"
+			},
+			{
+				"capability": "REMOTECONTACTS",
+				"id": "com.palm.eas.bridge.remotecontacts",
+				"loc_name": "Global Address Lookup",
+				"icon": {
+					"loc_32x32": "images/easmail32.png",
+					"loc_48x48": "images/easmail48.png"
+				},
+				"implementation": "palm://com.palm.eas/",
+				"query": "palm://com.palm.eas/searchGal"
 			}
 		]
 	}
