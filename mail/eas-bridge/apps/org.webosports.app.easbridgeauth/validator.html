@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN"
+	"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">
+<head>
+	<title>Exchange (Intune)</title>
+	<!-- customUI validator for the com.palm.eas.bridge account type. Like
+	     com.palm.app.cloud-auth / musicauth, enyo.js is an async loader that reads
+	     depends.js (accounts lib + source/easBridgeAuth.js) BEFORE this body script
+	     runs, so EasBridgeAuth is defined by then. Do NOT <script> the source here
+	     directly (it races the loader and blanks the page). -->
+	<script src="/usr/palm/frameworks/enyo/0.10/framework/enyo.js" type="text/javascript"></script>
+</head>
+<body>
+	<script type="text/javascript">
+		new EasBridgeAuth().renderInto(document.body);
+	</script>
+</body>
+</html>
