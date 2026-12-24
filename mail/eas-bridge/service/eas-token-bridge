@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+# eas-token-bridge: supply Exchange Online OAuth2 access tokens, minted from the
+# refresh token held by the Waydroid-managed Microsoft Auth Broker (Company
+# Portal), to LuneOS native mojomail-eas (com.palm.eas) accounts.
+#
+# Runs ON the LuneOS device as root. Reads the broker's MSAL token cache from the
+# Waydroid data image, decrypts the family refresh token (MSAL "U001" legacy
+# AES-256-CBC key), and redeems it for an aud=outlook.office365.com access token.
+# Decrypt uses the openssl CLI (device python3 has no 'cryptography' module);
+# everything else is python3 stdlib.
+#
+# Two roles:
+#  1) HTTP mint endpoint on 127.0.0.1:MINT_PORT -- the "Exchange (Intune)" account
+#     validator (org.webosports.app.easbridgeauth) does an XHR GET /mint to obtain a
+#     token when the user ADDS the account; it returns it to the accounts framework
+#     as credentials.common.accessToken, which creates the account and fires
+#     com.palm.eas/accountCreated (the seed path). Mirrors the synergy music
+#     validator, which XHRs its localhost backend (127.0.0.1:8730).
+#  2) Refresh loop -- periodically re-seeds every existing com.palm.eas.account:1
+#     with a fresh token (com.palm.eas/accountCreated) before the ~1 h expiry.
+#     Accounts are discovered by querying db8, so UI-created accounts are covered
+#     with no shared state file.
+#
+# SECRETS ARE NOT IN THIS FILE. The MSAL "U001" keys (app-baked, user-provided
+# secret keys that are constant across installs of the same Company Portal build)
+# and the account UPN come from the device config dir CONF_DIR or the environment,
+# exactly as luneos-synergy-music takes SPOTIFY_CLIENT_ID. Provisioned by the
+# recipe from EAS_CP_KEY / EAS_AUTH_KEY / EAS_UPN set in the builder's local.conf,
+# written to CONF_DIR at mode 0600; or set in the unit's environment. Nothing here
+# writes a secret to disk or logs one (tokens are logged by length only), and
+# nothing is sent anywhere except Microsoft's own token endpoint and localhost.
+import base64, json, re, subprocess, threading, time, os
+import urllib.parse, urllib.request, ssl
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# ---- configuration -------------------------------------------------------
+WD        = os.environ.get("EAS_WAYDROID_DATA",
+                "/userdata/luneos-data/home/root/.local/share/waydroid/data")
+CACHE     = (WD + "/user/10/com.microsoft.windowsintune.companyportal/shared_prefs/"
+                  "com.microsoft.identity.client.account_credential_cache.foci-1.xml")
+CONF_DIR  = os.environ.get("EAS_CONF_DIR", "/etc/eas-token-bridge")
+CLIENT_ID = "1fec8e78-bce4-4aaf-ab1b-5451cc387264"   # Outlook (FOCI family_id=1)
+SCOPE     = "https://outlook.office365.com/.default"
+MINT_ADDR = ("127.0.0.1", int(os.environ.get("EAS_MINT_PORT", "8731")))
+REFRESH_SKEW = 300
+MIN_SLEEP, MAX_SLEEP = 60, 3300
+
+def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+def conf(name, envvar, default=None):
+    """Config value: env var first, then CONF_DIR/<name>, then default."""
+    v = os.environ.get(envvar)
+    if v:
+        return v.strip()
+    try:
+        with open(os.path.join(CONF_DIR, name)) as f:
+            s = f.read().strip()
+            return s or default
+    except Exception:
+        return default
+
+def _b64(s):
+    return base64.b64decode(s) if s else None
+
+CP_KEY   = _b64(conf("cp-key", "EAS_CP_KEY"))      # Company Portal U001 key
+AUTH_KEY = _b64(conf("auth-key", "EAS_AUTH_KEY"))  # Authenticator U001 key (optional)
+UPN      = conf("upn", "EAS_UPN")                  # account address; required to seed
+SERVER   = conf("server", "EAS_SERVER", "https://outlook.office365.com")
+KEYS     = [k for k in (CP_KEY, AUTH_KEY) if k]
+
+# ---- MSAL cache decrypt + token redeem -----------------------------------
+def read_cache():
+    with open(CACHE, "r", errors="replace") as f:
+        return f.read()
+
+def aes_cbc_decrypt(key, iv, ct):
+    p = subprocess.run(
+        ["openssl", "enc", "-d", "-aes-256-cbc", "-K", key.hex(), "-iv", iv.hex()],
+        input=ct, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode != 0:
+        raise ValueError("openssl: " + p.stderr.decode("utf-8", "replace")[:120])
+    return p.stdout
+
+def decrypt_blob(value, key):
+    if not value.startswith("cE1"):
+        return None
+    b = base64.b64decode(value[3:])
+    # "U001"(4) + ciphertext + IV(16) + HMAC-SHA256(32). The trailing HMAC is keyed
+    # with a SEPARATE mac key (not this AES key), so do not gate on it -- just
+    # AES-CBC decrypt and accept only if it parses as JSON (caller checks
+    # family_id/secret, so a wrong key is harmless).
+    ct, iv = b[4:-48], b[-48:-32]
+    try:
+        return json.loads(aes_cbc_decrypt(key, iv, ct).decode("utf-8"))
+    except Exception:
+        return None
+
+def find_family_rt(xml):
+    for k, v in re.findall(r'<string name="([^"]*)">([^<]*)</string>', xml, re.S):
+        if "refreshtoken" not in k.lower():
+            continue
+        for key in KEYS:
+            j = decrypt_blob(v.strip(), key)
+            if j and j.get("family_id") == "1" and j.get("secret"):
+                return j["secret"], j.get("home_account_id", "")
+    return None, None
+
+def redeem(rt, tenant):
+    form = urllib.parse.urlencode({
+        "client_id": CLIENT_ID, "grant_type": "refresh_token",
+        "refresh_token": rt, "scope": SCOPE}).encode()
+    url = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+    req = urllib.request.Request(url, data=form,
+          headers={"Content-Type": "application/x-www-form-urlencoded"})
+    j = json.loads(urllib.request.urlopen(req, timeout=30,
+          context=ssl.create_default_context()).read())
+    return j["access_token"], int(j.get("expires_in", 3600))
+
+def mint():
+    """Decrypt the broker's family refresh token and redeem an access token.
+    Returns (access_token, ttl_seconds). Raises on failure."""
+    if not KEYS:
+        raise RuntimeError("no MSAL key configured (set EAS_CP_KEY or %s/cp-key)" % CONF_DIR)
+    rt, home = find_family_rt(read_cache())
+    if not rt:
+        raise RuntimeError("no family (family_id=1) refresh token in the broker cache")
+    tenant = home.split(".")[1] if "." in home else "common"
+    return redeem(rt, tenant)
+
+# ---- luna helpers --------------------------------------------------------
+def luna(method, payload):
+    p = subprocess.run(
+        ["luna-send", "-n", "1", "-f", "luna://com.palm.eas/" + method, json.dumps(payload)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+    return p.stdout.decode("utf-8", "replace")
+
+def list_eas_account_ids():
+    p = subprocess.run(
+        ["luna-send", "-n", "1", "-f", "luna://com.palm.db/find",
+         json.dumps({"query": {"from": "com.palm.eas.account:1"}})],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    try:
+        j = json.loads(p.stdout.decode("utf-8", "replace"))
+    except Exception:
+        return []
+    return [r["accountId"] for r in j.get("results", []) if r.get("accountId")]
+
+def refresh_account(aid, token):
+    return luna("accountCreated",
+                {"accountId": aid, "username": UPN,
+                 "credentials": {"common": {"accessToken": token}}})
+
+# ---- HTTP mint endpoint (localhost only) ---------------------------------
+class MintHandler(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path.split("?")[0] not in ("/mint", "/token"):
+            self._json(404, {"returnValue": False, "error": "not found"}); return
+        try:
+            token, ttl = mint()
+            log("HTTP /mint -> token len=%d ttl=%ds" % (len(token), ttl))
+            self._json(200, {"returnValue": True, "accessToken": token,
+                             "expiry": int(time.time()) + ttl,
+                             "username": UPN, "server": SERVER})
+        except Exception as e:
+            log("HTTP /mint error: %r" % e)
+            self._json(502, {"returnValue": False, "error": str(e)})
+
+def serve_http():
+    ThreadingHTTPServer(MINT_ADDR, MintHandler).serve_forever()
+
+def refresh_pass():
+    ids = list_eas_account_ids()
+    if not ids:
+        log("no com.palm.eas accounts to refresh yet"); return 0
+    token, ttl = mint()
+    for aid in ids:
+        out = refresh_account(aid, token)
+        log("refreshed %s (ttl=%ds): %s" % (aid, ttl, out.strip()[:60]))
+    return ttl
+
+def main():
+    if os.environ.get("EAS_PROBE") == "1":
+        token, ttl = mint()
+        log("PROBE OK: access_token len=%d ttl=%ds" % (len(token), ttl)); return
+    if os.environ.get("EAS_ONESHOT") == "1":
+        refresh_pass(); return
+    if not KEYS:
+        log("WARNING: no MSAL key configured (%s/cp-key or EAS_CP_KEY); /mint and "
+            "refresh will fail until one is provisioned" % CONF_DIR)
+    if not UPN:
+        log("WARNING: no UPN configured (%s/upn or EAS_UPN); accounts cannot be seeded" % CONF_DIR)
+    log("eas-token-bridge starting; server=%s mint=127.0.0.1:%d" % (SERVER, MINT_ADDR[1]))
+    threading.Thread(target=serve_http, daemon=True).start()
+    log("mint endpoint on http://%s:%d/mint" % MINT_ADDR)
+    while True:
+        try:
+            ttl = refresh_pass()
+            nap = max(MIN_SLEEP, min(MAX_SLEEP, (ttl or 3600) - REFRESH_SKEW))
+        except Exception as e:
+            log("refresh error: %r" % e); nap = 120
+        time.sleep(nap)
+
+if __name__ == "__main__":
+    main()

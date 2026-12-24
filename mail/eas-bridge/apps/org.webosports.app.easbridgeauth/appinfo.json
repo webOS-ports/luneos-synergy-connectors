@@ -1,0 +1,15 @@
+{
+	"id": "org.webosports.app.easbridgeauth",
+	"version": "1.0.0",
+	"vendor": "WebOS Ports",
+	"type": "web",
+	"main": "validator.html",
+	"title": "Exchange (Intune) Account",
+	"visible": false,
+	"icon": "icon.png",
+	"splashicon": "icon.png",
+	"noWindow": true,
+	"uiRevision": 2,
+	"requiredMemory": 32,
+	"requiredPermissions": ["accountsservice.management", "accountsservice.operation", "networkconnection.query"]
+}
