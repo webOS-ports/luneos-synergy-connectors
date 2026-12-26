@@ -7,8 +7,8 @@
 			"loc_48x48": "images/easmail48.png"
 		},
 		"validator": {"customUI": {"appId": "org.webosports.app.easbridgeauth", "name": "validator.html"}},
-		"readPermissions": ["com.palm.app.email", "com.palm.eas"],
-		"writePermissions": ["com.palm.app.email", "com.palm.eas"],
+		"readPermissions": ["com.palm.app.email", "com.palm.eas", "com.palm.service.contacts", "com.palm.service.contacts.linker", "com.palm.app.contacts", "com.palm.app.calendar"],
+		"writePermissions": ["com.palm.app.email", "com.palm.eas", "com.palm.app.contacts", "com.palm.app.calendar"],
 		"capabilityProviders": [
 			{
 				"capability": "MAIL",
