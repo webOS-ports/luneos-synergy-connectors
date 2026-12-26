@@ -2,8 +2,8 @@
     "templateId": "com.palm.gometa",
     "loc_name": "Facebook",
     "icon": {
-        "loc_32x32": "images/facebook-32x32.png",
-        "loc_48x48": "images/facebook-48x48.png"
+        "loc_32x32": "images/messenger-32x32.png",
+        "loc_48x48": "images/messenger-48x48.png"
     },
     "validator": {
         "customUI": {
@@ -37,9 +37,9 @@
             "alwaysOn": true,
             "loc_shortName": "Facebook",
             "icon": {
-                "loc_32x32": "images/facebook-32x32.png",
-                "loc_48x48": "images/facebook-48x48.png",
-                "splitter": "images/facebook-32x32.png"
+                "loc_32x32": "images/messenger-32x32.png",
+                "loc_48x48": "images/messenger-48x48.png",
+                "splitter": "images/messenger-32x32.png"
             },
             "implementation": "palm://com.palm.imlibpurple/",
             "onEnabled": "palm://com.palm.imlibpurple/onEnabled",
