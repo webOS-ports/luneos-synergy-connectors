@@ -11,7 +11,9 @@
  *
  * items: [{ key, name }] in the order wanted. Each is fetched to <dir>/<hash(aid)>/<hash(key)>-<name>
  * one after the other until budgetMs is spent; links maps key -> "file://..." for those that
- * came down. The keys of those that failed (logged) are in the Set failed, those not begun in
+ * came down. A fourth argument { limit, signal, progress } fetches up to `limit` at once instead,
+ * stops starting more once `signal` aborts (fetch then throws its reason) and tells progress(n)
+ * how many are done (pool.js's mapLimit). The keys of those that failed (logged) are in the Set failed, those not begun in
  * time in the Set late (the next listing fetches them). What else is in the album's folder
  * (copies the service never took, of photos it has since had or that are gone) is removed.
  *
@@ -24,6 +26,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const fsp = fs.promises;
+const { mapLimit } = require("./pool.js");
 
 const hash = (s) => crypto.createHash("sha256").update(String(s)).digest("hex").slice(0, 16);
 const safeName = (name) => String(name || "photo.jpg").replace(/[^A-Za-z0-9._-]/g, "_").slice(-100);
@@ -49,12 +52,12 @@ function photoCopies({ dir, budgetMs = 240000, now = Date.now, log = console, ta
 		albumDir,
 		file,
 
-		async fetch(aid, items, fetchOne) {
+		async fetch(aid, items, fetchOne, { limit = 1, signal = null, progress = null } = {}) {
 			const folder = albumDir(aid);
 			const until = now() + budgetMs;
 			const links = new Map(), keep = new Set(), late = new Set(), failed = new Set();
-			for (const item of items) {
-				if (now() > until) { late.add(item.key); continue; }
+			await mapLimit(items, limit, async (item) => {
+				if (now() > until) { late.add(item.key); return; }
 				const dest = file(aid, item.key, item.name);
 				try {
 					await fsp.mkdir(folder, { recursive: true, mode: 0o755 });
@@ -62,11 +65,11 @@ function photoCopies({ dir, budgetMs = 240000, now = Date.now, log = console, ta
 				} catch (e) {
 					log.log(tag + ": could not fetch a photo: " + ((e && [e.errorCode, e.status].filter(Boolean).join(" ")) || e));
 					failed.add(item.key);
-					continue;
+					return;
 				}
 				keep.add(path.basename(dest));
 				links.set(item.key, "file://" + dest);
-			}
+			}, { signal, progress });
 			if (late.size) { log.log(tag + ": " + late.size + " photo(s) left for the next listing (out of time)"); }
 			await sweep(folder, keep, false);
 			return { links, late, failed };
