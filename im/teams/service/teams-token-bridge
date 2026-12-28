@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+# teams-token-bridge: supply Microsoft Teams (for Work) OAuth2 tokens, minted from
+# the refresh token held by the Waydroid-managed Microsoft Auth Broker (Company
+# Portal), to the LuneOS native Teams Synergy connector (purple-teams, com.palm.teams).
+#
+# Sibling of mail/eas-bridge/eas-token-bridge. The broker's token cache holds a
+# FOCI (Family of Client IDs, family_id=1) refresh token; the Outlook client
+# 1fec8e78-... that EAS uses and the Teams work client are BOTH in family 1, so the
+# SAME refresh token redeems a Teams/Skype access token. Because the token
+# originates from the Intune-managed broker, this satisfies Conditional Access the
+# same way the EAS bridge does -- an unmanaged interactive login is blocked.
+#
+# Teams auth is two-legged:
+#   1) AAD: redeem the family RT for an access token with aud=api.spaces.skype.com.
+#   2) Skype: POST that access token to teams.microsoft.com/api/authsvc/v1.0/authz
+#      to obtain the Skype token the chat/trouter services actually use.
+# purple-teams performs both legs itself given a refresh token, so the connector
+# can be seeded with the RT; the extra legs here are for PROBE validation and for a
+# future access-token seeding path that avoids RT-rotation conflict with the broker.
+#
+# SECRETS ARE NOT IN THIS FILE -- same provisioning as eas-token-bridge: the MSAL
+# "U001" app-baked key and the account UPN come from CONF_DIR or the environment.
+# This bridge reuses the EAS bridge's key (same Company Portal build), so CONF_DIR
+# defaults to the EAS one. Tokens are logged by length only; nothing is written to
+# disk or sent anywhere but Microsoft's endpoints and localhost.
+import base64, json, re, subprocess, threading, time, os
+import urllib.parse, urllib.request, ssl
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# ---- configuration -------------------------------------------------------
+WD        = os.environ.get("TEAMS_WAYDROID_DATA",
+                "/home/root/.local/share/waydroid/data")
+CACHE     = (WD + "/user/10/com.microsoft.windowsintune.companyportal/shared_prefs/"
+                  "com.microsoft.identity.client.account_credential_cache.foci-1.xml")
+# Reuse the EAS bridge's provisioned key/UPN by default (same Company Portal build).
+CONF_DIR  = os.environ.get("TEAMS_CONF_DIR",
+                os.environ.get("EAS_CONF_DIR", "/etc/eas-token-bridge"))
+CLIENT_ID = "1fec8e78-bce4-4aaf-ab1b-5451cc387264"   # FOCI family_id=1 (shared w/ Teams work)
+# Teams work resource (matches purple-teams TEAMS_WORK_OAUTH_CLIENT_ID path).
+SCOPE     = "https://api.spaces.skype.com/.default openid profile offline_access"
+SKYPE_AUTHZ = "https://teams.microsoft.com/api/authsvc/v1.0/authz"
+MINT_ADDR = ("127.0.0.1", int(os.environ.get("TEAMS_MINT_PORT", "8732")))
+REFRESH_SKEW = 300
+MIN_SLEEP, MAX_SLEEP = 60, 3300
+
+def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+def conf(name, envvar, default=None):
+    v = os.environ.get(envvar)
+    if v:
+        return v.strip()
+    try:
+        with open(os.path.join(CONF_DIR, name)) as f:
+            s = f.read().strip()
+            return s or default
+    except Exception:
+        return default
+
+def _b64(s):
+    return base64.b64decode(s) if s else None
+
+# The Company Portal U001 key is shared with the EAS bridge (same conf dir / env).
+CP_KEY   = _b64(conf("cp-key", "EAS_CP_KEY") or conf("cp-key", "TEAMS_CP_KEY"))
+AUTH_KEY = _b64(conf("auth-key", "EAS_AUTH_KEY") or conf("auth-key", "TEAMS_AUTH_KEY"))
+UPN      = conf("upn", "EAS_UPN") or conf("upn", "TEAMS_UPN")
+KEYS     = [k for k in (CP_KEY, AUTH_KEY) if k]
+
+# ---- MSAL cache decrypt (identical to eas-token-bridge) -------------------
+def read_cache():
+    with open(CACHE, "r", errors="replace") as f:
+        return f.read()
+
+def aes_cbc_decrypt(key, iv, ct):
+    p = subprocess.run(
+        ["openssl", "enc", "-d", "-aes-256-cbc", "-K", key.hex(), "-iv", iv.hex()],
+        input=ct, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode != 0:
+        raise ValueError("openssl: " + p.stderr.decode("utf-8", "replace")[:120])
+    return p.stdout
+
+def decrypt_blob(value, key):
+    if not value.startswith("cE1"):
+        return None
+    b = base64.b64decode(value[3:])
+    ct, iv = b[4:-48], b[-48:-32]
+    try:
+        return json.loads(aes_cbc_decrypt(key, iv, ct).decode("utf-8"))
+    except Exception:
+        return None
+
+def find_family_rt(xml):
+    for k, v in re.findall(r'<string name="([^"]*)">([^<]*)</string>', xml, re.S):
+        if "refreshtoken" not in k.lower():
+            continue
+        for key in KEYS:
+            j = decrypt_blob(v.strip(), key)
+            if j and j.get("family_id") == "1" and j.get("secret"):
+                return j["secret"], j.get("home_account_id", "")
+    return None, None
+
+# ---- token redemption ----------------------------------------------------
+def redeem(rt, tenant):
+    """AAD leg: family RT -> access token for aud=api.spaces.skype.com."""
+    form = urllib.parse.urlencode({
+        "client_id": CLIENT_ID, "grant_type": "refresh_token",
+        "refresh_token": rt, "scope": SCOPE}).encode()
+    url = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+    req = urllib.request.Request(url, data=form,
+          headers={"Content-Type": "application/x-www-form-urlencoded"})
+    j = json.loads(urllib.request.urlopen(req, timeout=30,
+          context=ssl.create_default_context()).read())
+    return j["access_token"], j.get("refresh_token"), int(j.get("expires_in", 3600))
+
+def skypetoken(access_token):
+    """Skype leg: access token -> Skype token (what chat/trouter use)."""
+    body = json.dumps({}).encode()
+    req = urllib.request.Request(SKYPE_AUTHZ, data=body, headers={
+        "Authorization": "Bearer " + access_token,
+        "Content-Type": "application/json"})
+    j = json.loads(urllib.request.urlopen(req, timeout=30,
+          context=ssl.create_default_context()).read())
+    tok = j.get("tokens", {}) or {}
+    return tok.get("skypeToken") or tok.get("skypetoken"), tok.get("expiresIn")
+
+def mint(full=False):
+    """Decrypt the broker RT and redeem a Teams access token (and, if full, the
+    Skype token). Returns a dict. Raises on failure."""
+    if not KEYS:
+        raise RuntimeError("no MSAL key configured (set EAS_CP_KEY or %s/cp-key)" % CONF_DIR)
+    rt, home = find_family_rt(read_cache())
+    if not rt:
+        raise RuntimeError("no family (family_id=1) refresh token in the broker cache")
+    tenant = home.split(".")[1] if "." in home else "common"
+    access, new_rt, ttl = redeem(rt, tenant)
+    out = {"accessToken": access, "refreshToken": new_rt, "ttl": ttl, "tenant": tenant}
+    if full:
+        try:
+            st, st_ttl = skypetoken(access)
+            out["skypeToken"] = st
+            out["skypeTtl"] = st_ttl
+        except Exception as e:
+            out["skypeError"] = repr(e)
+    return out
+
+# ---- HTTP mint endpoint (localhost only) ---------------------------------
+class MintHandler(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path.split("?")[0] not in ("/mint", "/token"):
+            self._json(404, {"returnValue": False, "error": "not found"}); return
+        try:
+            m = mint(full=True)
+            log("HTTP /mint -> access len=%d skype=%s ttl=%ds" % (
+                len(m["accessToken"]), "len=%d" % len(m["skypeToken"]) if m.get("skypeToken") else m.get("skypeError"),
+                m["ttl"]))
+            self._json(200, {"returnValue": True,
+                             "accessToken": m["accessToken"],
+                             "refreshToken": m.get("refreshToken"),
+                             "skypeToken": m.get("skypeToken"),
+                             "expiry": int(time.time()) + m["ttl"],
+                             "username": UPN})
+        except Exception as e:
+            log("HTTP /mint error: %r" % e)
+            self._json(502, {"returnValue": False, "error": str(e)})
+
+def serve_http():
+    ThreadingHTTPServer(MINT_ADDR, MintHandler).serve_forever()
+
+def main():
+    if os.environ.get("TEAMS_PROBE") == "1":
+        m = mint(full=True)
+        log("PROBE OK: access_token len=%d ttl=%ds tenant=%s"
+            % (len(m["accessToken"]), m["ttl"], m["tenant"]))
+        if m.get("skypeToken"):
+            log("PROBE OK: skypeToken len=%d (skype leg works)" % len(m["skypeToken"]))
+        else:
+            log("PROBE: skype leg FAILED: %s" % m.get("skypeError"))
+        return
+    if not KEYS:
+        log("WARNING: no MSAL key configured (%s/cp-key or EAS_CP_KEY)" % CONF_DIR)
+    if not UPN:
+        log("WARNING: no UPN configured (%s/upn or EAS_UPN)" % CONF_DIR)
+    log("teams-token-bridge starting; mint=127.0.0.1:%d" % MINT_ADDR[1])
+    threading.Thread(target=serve_http, daemon=True).start()
+    log("mint endpoint on http://%s:%d/mint" % MINT_ADDR)
+    # Account seeding loop is a TODO pending the chosen credential model (seed
+    # refresh_token to purple-teams vs. mint access/skype tokens here). For now the
+    # bridge only serves /mint for probing and for the account validator.
+    while True:
+        time.sleep(MAX_SLEEP)
+
+if __name__ == "__main__":
+    main()
