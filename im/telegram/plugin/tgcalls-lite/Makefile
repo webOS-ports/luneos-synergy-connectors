@@ -4,7 +4,7 @@
 #   make check           build and run the tests that need no audio device or network
 #
 # CC, CXX, AR, CFLAGS, CXXFLAGS, LDFLAGS and PKG_CONFIG come from the environment (bitbake sets
-# them). h264_rtp.c is shared with tdlib-purple and lives there.
+# them).
 
 PKG_CONFIG ?= pkg-config
 AR ?= ar
@@ -18,8 +18,6 @@ CXXFLAGS ?= -O2 -g
 CFLAGS ?= -O2 -g
 override CXXFLAGS += -std=c++17 -fPIC $(WARN) $(PKG_CFLAGS)
 override CFLAGS += -fPIC $(WARN) $(PKG_CFLAGS)
-
-H264_DIR = ../tdlib-purple
 
 SRCS = audio_pipeline.cpp call_engine.cpp content_negotiation.cpp crypto_helper.cpp dtls_transport.cpp \
        encrypted_connection.cpp ice_session.cpp media_session.cpp signaling_message.cpp \
@@ -37,7 +35,7 @@ all: libtgcalls-lite.a
 libtgcalls-lite.a: $(OBJS)
 	$(AR) rcs $@ $^
 
-h264_rtp.o: $(H264_DIR)/h264_rtp.c $(H264_DIR)/h264_rtp.h
+h264_rtp.o: h264_rtp.c h264_rtp.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 %.o: %.cpp $(wildcard *.h)

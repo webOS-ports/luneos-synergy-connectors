@@ -1,16 +1,12 @@
 # im/_core
 
-`include/webos-ls2-compat.h` maps the legacy split-bus `LSPalmService` API the
-plugins were written against onto luna-service2 3.x.
-
 ## Call services
 
 Plugins that bridge calls into the Phone app register `com.palm.<net>.call`
 from inside the IM transport (`imlibpurpleservice`) when they load or when
-their network logs in: `whatsapp/plugin/purple-combined/glue/call.c`,
-`telegram/plugin/tdlib-purple/call-luna.cpp`,
-`signal/plugin/purple-presage/src/c/call.c`,
-`teams/plugin/purple-teams/teams_call_luna.c`.
+their network logs in (purple-combined's `glue/call.c`, tdlib-purple's `call-luna.cpp`,
+purple-presage's `src/c/call.c` and purple-teams' `teams_call_luna.c`, each added by a patch in
+meta-webos-ports).
 
 `imlibpurpleservice` ships the role that lets it own those names and defines
 the `imlibpurple-call.operation` group for their methods. Each network's

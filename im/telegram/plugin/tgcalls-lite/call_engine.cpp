@@ -2,7 +2,7 @@
 #include "signaling_message.h"
 #include "rtp_header.h"
 #include "video_rtcp.h"
-#include "../tdlib-purple/h264_rtp.h"
+#include "h264_rtp.h"
 
 #include <srtp2/srtp.h>
 
