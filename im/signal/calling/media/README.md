@@ -14,8 +14,6 @@ with the `Makefile` here and installs it as `${libexecdir}/signal-call-media`.
 | `srtp_kdf.c` / `srtp_kdf.h` | RingRTC SRTP key derivation (X25519 DH + HKDF-SHA256) |
 | `srtp_kdf.py` | the Python reference the KDF was checked against byte for byte |
 | `Makefile` | builds `signal_media`; `make check` runs the loopback self-test |
-| `turn_loopback.c` | a stand-alone TURN test tool from bring-up; not built or installed |
-| `build-*.sh`, `RUNTIME_STATUS.md` | the earlier build and bring-up on the HP TouchPad under legacy webOS (history) |
 
 ## Architecture
 
@@ -129,5 +127,5 @@ audiotestsrc GStreamer elements; libsrtp2 must have its GCM ciphers (built with 
 
 The loopback path is the only part tested without a live call. The ICE settings, the Accepted
 message and the pipeline layout come from bring-up against real calls on the HP TouchPad under
-legacy webOS (see `RUNTIME_STATUS.md` and the comments in `signal_media.c`); on LuneOS none of it
+legacy webOS (see the comments in `signal_media.c`); on LuneOS none of it
 has been through a live call yet.

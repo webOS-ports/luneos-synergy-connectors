@@ -1,6 +1,6 @@
 #include "video_receiver.h"
 
-#include "../tdlib-purple/h264_rtp.h"
+#include "h264_rtp.h"
 
 namespace tgcalls_lite {
 

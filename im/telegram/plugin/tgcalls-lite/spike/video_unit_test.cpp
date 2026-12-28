@@ -10,7 +10,7 @@
 #include "../rtp_header.h"
 #include "../video_receiver.h"
 #include "../video_rtcp.h"
-#include "../../tdlib-purple/h264_rtp.h"
+#include "../h264_rtp.h"
 
 using namespace tgcalls_lite;
 

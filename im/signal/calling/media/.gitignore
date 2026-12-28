@@ -1,6 +1,4 @@
-# build artifacts from build-signal-media.sh
+# build output
 *.o
-*.a
 signal_media
-srtp_kdf_host
-signal_media_p
+tests/test_signal_video

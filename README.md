@@ -6,7 +6,7 @@ and plugs a network or service into the stock apps.
 | Family | Connectors | What they feed |
 |---|---|---|
 | `cloud/` | box, dropbox, flickr, google (Drive), hidrive, kdrive, koofr, mega, onedrive, pcloud, immich, photoprism, pigallery2, s3, smugmug, webdav (Nextcloud, ownCloud, any WebDAV server), yandex | Documents (DOCUMENTS) and Photos (PHOTO.UPLOAD) |
-| `im/` | discord, facebook (E2EE), googlechat, irc, signal, teams, telegram, whatsapp | Messaging, through `imlibpurpleservice` and libpurple |
+| `im/` | discord, facebook (E2EE), googlechat, irc, matrix, signal, teams, telegram, whatsapp | Messaging, through `imlibpurpleservice` and libpurple |
 | `music/` | apple, archive, deezer, jamendo, qobuz, soundcloud, spotify, tidal, youtube | Music, through the streaming daemon |
 | `video/` | archive (the Internet Archive's films, TV and cartoons), emby, jellyfin, m3u (IPTV and other playlists of web streams), mediathek (ARD, ZDF, Arte, 3sat and the other public broadcasters of Germany, Austria and Switzerland), owncast (self-hosted live streams), peertube, plex, upnp (UPnP/DLNA media servers: MiniDLNA, NAS, Kodi, or Plex and Jellyfin's DLNA); youtube (opt-in, not in the default image) | Videos (Video, subtype STREAMING), through org.webosports.service.videos |
 
@@ -24,12 +24,11 @@ cloud/<name>/apps/                 its own sign-in app, where it has one (kdrive
                                    pigallery2)
 cloud/<name>/files/sysbus/         its service's LS2 files (webos_system_bus) -> /usr/share/luna-service2/
 
-im/_core/include/                  webos-ls2-compat.h, shared by the plugins
 im/<name>/account/                 account template + icons
 im/<name>/apps/                    sign-in (validator) app
-im/<name>/plugin/                  libpurple protocol plugin source (vendored fork, own licence)
-im/<name>/calling/                 call bridge sources, where built
+im/<name>/calling/media/           call media engine, where the connector has its own (signal, teams)
 im/<name>/files/sysbus/            LS2 files for its call service (webos_system_bus), where it has one
+im/telegram/plugin/tgcalls-lite/   the Telegram call engine, a static library tdlib-purple links
 
 music/_core/service/               spotify-webos-service, the Go streaming daemon (127.0.0.1:8730)
 music/_core/apps/                  org.webosports.app.musicauth, the shared sign-in app
@@ -46,9 +45,10 @@ video/<name>/provider/             the connector, a module of the service -> pro
 tests/                             on-device test harness (see tests/README.md)
 ```
 
-`im/whatsapp/plugin/purple-combined` is one library that registers both the
-WhatsApp and the Facebook E2EE protocols; `im/facebook` has only its template and
-sign-in app.
+The libpurple protocol plug-ins themselves are not here: the recipes in meta-webos-ports
+(`recipes-support/pidgin/`) fetch each one from its upstream and carry the LuneOS changes as
+patches. `purple-combined` is one library that registers the WhatsApp, Facebook E2EE and Matrix
+protocols.
 
 ## Building
 
@@ -192,5 +192,5 @@ Imported from [webos-synergy-revival](https://github.com/Herrie82/webos-synergy-
 (`06fcbde`), keeping what LuneOS uses; the HP TouchPad packaging, installers and
 webOS 3.0.5 app patches stayed behind.
 
-This repository is GPL-3.0-or-later (`LICENSE`). The vendored libpurple plugins
-under `im/*/plugin/` keep their own licences, found in each plugin's directory.
+This repository is GPL-3.0-or-later (`LICENSE`). Parts of `im/telegram/plugin/tgcalls-lite`
+derive from Telegram's tgcalls (LGPL-3.0); its `NOTICE` says which.
