@@ -20,7 +20,7 @@ The service directory:
 | `service.js` | Wires `config.js`, `adapter.js` and `photos.js` into `_cloudcore/node`'s `connector()`. |
 | `config.js` | OAuth app, endpoints, caller allow-lists. A plain file: the build fills `PLACEHOLDER_DROPBOX_CLIENT_ID` in with sed. |
 | `adapter.js` | Dropbox API v2 as async functions on a session (`listFolder`, `downloadFile`, `uploadFile`, ...). |
-| `photos.js` | `listAlbums` / `listPhotos` for the Photos service. |
+| `photos.js` | `listAlbums` / `listPhotos` / `getPhoto` for the Photos service. |
 
 ## Service methods
 
@@ -34,7 +34,8 @@ head); `listAlbums`/`listPhotos` from `photos.js`.
 | `checkCredentials` | Accounts | `onCredentialsChanged`. |
 | `listFolder`, `downloadFile`, `uploadFile` | Documents, Topaz Explorer | Browse, fetch, store (streamed to and from disk). |
 | `createFolder`, `moveItem`, `deleteItem` | Documents, Topaz Explorer | Manage; never autorename, never the root. |
-| `listAlbums`, `listPhotos`, `upload`, `deletePhoto` | Photos service | One folder (`/Camera Uploads`) as one album. |
+| `listAlbums`, `listPhotos`, `upload`, `deletePhoto` | Photos service | One folder (`/Camera Uploads`) as one album. `listPhotos` gives each photo's preview (`files/get_thumbnail_v2`, w1024h768 `bestfit`: the photo's shape kept) as `src_small`, fetched here with the token to `/media/internal/.dropbox-previews` and handed as a temporary `file://` link; a type Dropbox makes no thumbnail of (HEIC, over 20 MB) or a failed one is the whole picture. |
+| `getPhoto` | Photos service | A photo opened: its temporary link, for the whole picture. |
 | `quit`, `info` | installer | Quit before an update; what the service is. |
 
 ### Access control

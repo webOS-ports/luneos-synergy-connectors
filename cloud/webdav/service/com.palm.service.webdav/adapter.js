@@ -20,6 +20,9 @@
  *   moveItem      MOVE with Overwrite: F, so an existing destination is refused, not replaced
  *   deleteItem    DELETE (a folder with everything in it; Nextcloud keeps it in its trash bin)
  *
+ * For Photos on Nextcloud, a listing also asks for oc:fileid and nc:has-preview, and a preview
+ * is fetched from <server>/index.php/core/preview?fileId=&x=&y=&a=1 (a=1: the photo's shape).
+ *
  * Every failure rejects. A reply outside 2xx is the operation's own errorCode (WEBDAV_LIST_FAILED,
  * WEBDAV_UPLOAD_FAILED, ...) with its status; the errorText says what the status means and,
  * where the server gave one (Nextcloud/ownCloud's Sabre does), its <s:message>. No reply body
@@ -74,6 +77,8 @@ function parseMultistatus(xml) {
 			modified: text(p, "getlastmodified"),
 			contentType: text(p, "getcontenttype"),
 			etag: text(p, "getetag"),
+			fileId: text(p, "fileid"),
+			hasPreview: text(p, "has-preview") === "true",
 		});
 	}
 	return out;
@@ -165,6 +170,11 @@ const fileEntry = (loc, it) => {
 const PROPFIND_BODY = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
 	"<d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/>" +
 	"<d:getcontenttype/><d:getetag/></d:prop></d:propfind>";
+// The same, with Nextcloud's file id and whether it has a preview of the file.
+const PROPFIND_PREVIEWS_BODY = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+	"<d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\"><d:prop>" +
+	"<d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><d:getetag/>" +
+	"<oc:fileid/><nc:has-preview/></d:prop></d:propfind>";
 
 const IMAGE_RE = /\.(jpe?g|png|gif|bmp|tiff?|heic|heif|webp)$/i;
 function isImage(e) {
@@ -223,9 +233,9 @@ function createAdapter({ config, http, errors }) {
 
 	// PROPFIND -> [{ loc, item }] with every href turned into a locator. A reply that is not a
 	// Multi-Status (a login page a proxy answers 200 with, say) fails as one.
-	async function propfind(s, loc, depth, code) {
+	async function propfind(s, loc, depth, code, body) {
 		const a = account(s);
-		const r = await send(s, { method: "PROPFIND", loc, body: PROPFIND_BODY, errorCode: code,
+		const r = await send(s, { method: "PROPFIND", loc, body: body || PROPFIND_BODY, errorCode: code,
 			headers: { Depth: String(depth), "Content-Type": "application/xml; charset=utf-8" } });
 		if (r.status !== 207 || !isMultistatus(r.text)) {
 			throw fail(code, "the reply to PROPFIND is not a WebDAV Multi-Status (HTTP " + r.status + ")", { status: r.status });
@@ -286,12 +296,17 @@ function createAdapter({ config, http, errors }) {
 		},
 
 		// A folder's children (Depth 1). A locator that turns out to be a file is refused.
-		async listFolder(s, folderId) {
+		// previews: on Nextcloud, each file with its fileId and hasPreview too.
+		async listFolder(s, folderId, { previews = false } = {}) {
 			const loc = asFolder(locOf(folderId));
-			const items = await propfind(s, loc, 1, "WEBDAV_LIST_FAILED");
+			const withPreviews = previews && adapter.hasPreviews(s);
+			const items = await propfind(s, loc, 1, "WEBDAV_LIST_FAILED", withPreviews ? PROPFIND_PREVIEWS_BODY : null);
 			const self = items.find((x) => asFolder(x.loc) === loc);
 			if (self && !self.item.collection) { throw fail("BAD_ARGS", loc + " is a file, not a folder"); }
-			const entries = items.filter((x) => x !== self && asFolder(x.loc) !== loc).map((x) => entryOf(x.loc, x.item));
+			const entries = items.filter((x) => x !== self && asFolder(x.loc) !== loc).map((x) => {
+				const e = entryOf(x.loc, x.item);
+				return (withPreviews && e.type === "file" && x.item.fileId) ? Object.assign(e, { fileId: x.item.fileId, hasPreview: x.item.hasPreview }) : e;
+			});
 			return { entries };
 		},
 
@@ -359,9 +374,10 @@ function createAdapter({ config, http, errors }) {
 		},
 
 		// The albums: the photo folder itself when it holds images, then each folder in it that
-		// does (sorted by name, at most PHOTO_MAX_ALBUMS looked at). -> [{ aid, name, images }]
+		// does (sorted by name, at most PHOTO_MAX_ALBUMS looked at, and logged past that; listed
+		// `mapLimit` CONCURRENCY at a time when given). -> [{ aid, name, images }]
 		// A photo folder that is not there is no albums; one album that cannot be listed is left out.
-		async photoAlbums(s, log = console) {
+		async photoAlbums(s, log = console, { mapLimit = null, signal = null, progress = null } = {}) {
 			const top = adapter.photoFolder(s);
 			let entries;
 			try { entries = (await adapter.listFolder(s, top)).entries; }
@@ -369,14 +385,18 @@ function createAdapter({ config, http, errors }) {
 			const albums = [];
 			const here = entries.filter(isImage).length;
 			if (here) { albums.push({ aid: top, name: top === "/" ? (config.DISPLAY_NAME || "WebDAV") : leaf(top), images: here }); }
-			const folders = entries.filter((e) => e.type === "folder").sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0))
-				.slice(0, config.PHOTO_MAX_ALBUMS || 50);
-			for (const f of folders) {
-				try {
-					const n = (await adapter.listFolder(s, f.id)).entries.filter(isImage).length;
-					if (n) { albums.push({ aid: f.id, name: f.name, images: n }); }
-				} catch (e) { log.log("webdav: album " + f.id + " unavailable: " + ((e && (e.status || e.errorCode)) || e)); }
-			}
+			const max = config.PHOTO_MAX_ALBUMS || 20000;
+			const all = entries.filter((e) => e.type === "folder").sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
+			if (all.length > max) { log.log("webdav: " + all.length + " album folders, the first " + max + " only"); }
+			const folders = all.slice(0, max);
+			const count = async (f) => {
+				try { return (await adapter.listFolder(s, f.id)).entries.filter(isImage).length; }
+				catch (e) { log.log("webdav: album " + f.id + " unavailable: " + ((e && (e.status || e.errorCode)) || e)); return 0; }
+			};
+			const counts = mapLimit
+				? await mapLimit(folders, config.CONCURRENCY, count, { signal, progress })
+				: await folders.reduce(async (acc, f) => (await acc).concat(await count(f)), Promise.resolve([]));
+			folders.forEach((f, i) => { if (counts[i]) { albums.push({ aid: f.id, name: f.name, images: counts[i] }); } });
 			return albums;
 		},
 
@@ -390,6 +410,27 @@ function createAdapter({ config, http, errors }) {
 
 		// A photo to a local file, for listPhotos' file:// links.
 		async photoToLocal(s, fileId, localDest) { return adapter.downloadFile(s, fileId, localDest); },
+
+		// Whether the account's server makes previews: a Nextcloud one, whose WebDAV folder is
+		// under /remote.php/.
+		hasPreviews(s) {
+			const a = account(s);
+			return a.c.flavor === "nextcloud" && new URL(a.base).pathname.indexOf("/remote.php/") >= 0;
+		},
+
+		// Nextcloud's preview of the file with that id (oc:fileid) to a local file: inside a px x px
+		// box, in the photo's own shape (a=1), with the account's Basic auth and no redirect.
+		async photoPreviewToLocal(s, fileId, px, localDest) {
+			const a = account(s);
+			if (!/^\d+$/.test(String(fileId))) { throw fail("BAD_ARGS", "not a Nextcloud file id: " + String(fileId)); }
+			const u = new URL(a.base);
+			const at = u.pathname.indexOf("/remote.php/");
+			if (at < 0) { throw fail("WEBDAV_NO_PREVIEWS", "the server makes no previews"); }
+			const url = u.origin + u.pathname.slice(0, at) + "/index.php/core/preview?fileId=" + fileId +
+				"&x=" + px + "&y=" + px + "&a=1";
+			await send(s, { url, toFile: localDest, errorCode: "WEBDAV_DOWNLOAD_FAILED" });
+			return { path: localDest };
+		},
 
 		async deletePhoto(s, fileId) {
 			const loc = locOf(fileId);
@@ -405,4 +446,4 @@ function createAdapter({ config, http, errors }) {
 function http_safe(u) { try { const x = new URL(u); return x.origin + x.pathname; } catch (e) { return "?"; } }
 
 module.exports = Object.assign(createAdapter, { ERROR, describe, parseMultistatus, isMultistatus, serverMessage, decode,
-	norm, leaf, parentOf, encodePath, mimeOf, isImage, basic, PROPFIND_BODY, IMAGE_RE });
+	norm, leaf, parentOf, encodePath, mimeOf, isImage, basic, PROPFIND_BODY, PROPFIND_PREVIEWS_BODY, IMAGE_RE });

@@ -12,9 +12,11 @@ module.exports = Object.assign({},
 	require("./errors.js"),
 	require("./bus.js"),
 	require("./jobs.js"),
+	require("./pool.js"),
 	require("./http.js"),
 	require("./oauth.js"),
 	require("./creds.js"),
 	require("./clients.js"),
 	require("./commands.js"),
-	require("./connector.js"));
+	require("./connector.js"),
+	require("./photocopies.js"));

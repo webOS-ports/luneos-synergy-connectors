@@ -23,7 +23,7 @@ service/com.palm.service.yandexdisk/   node service on _cloudcore/node (node 22,
   adapter.js       Disk REST: /resources listing (paged with offset), the two-step signed-href
                    download/upload, create/move (overwrite=false)/delete (to the Trash), 202
                    operations polled with a bound. "Authorization: OAuth <token>" (NOT Bearer)
-  photos.js        listAlbums / listPhotos for the Photos service
+  photos.js        listAlbums / listPhotos / getPhoto for the Photos service
 account/com.palm.yandexdisk.json   Synergy template: customUI validator (com.palm.app.cloud-auth),
                                    DOCUMENTS + PHOTO.UPLOAD capabilities
 account/images/                    32x32 / 48x48 icons (PLACEHOLDERS — rebrand for Yandex)
@@ -92,8 +92,11 @@ e.g. `disk:/Camera Uploads/` or `disk:/Фотокамера/`) when that folder 
 `Config.PHOTO_ALBUM_NAME` fallback (`Pictures`, created on first device→cloud upload). `photostream`
 is *listed* even before first use, so `resolvePhotoAlbum` probes the folder and only adopts it when
 it really exists. Like Dropbox, `listPhotos` resolves a short-lived signed `/resources/download`
-href **per photo** for `src_big`/`src_small` (self-authenticating; the aggregator's curl fetch
-needs no auth header). Wiring: the `PHOTO.UPLOAD` capabilityProvider in the account template, the
+href **per photo** for `src_big` (self-authenticating; the aggregator's curl fetch
+needs no auth header). `src_small` is the preview Yandex lists (`preview_size=XXL`, 1024 px on the
+longest side), which needs the token: it is fetched here, only from a Yandex https host, to
+`/media/internal/.yandex-previews` and handed as a temporary `file://` link. `getPhoto` gives the
+download href of a photo when it is opened. Wiring: the `PHOTO.UPLOAD` capabilityProvider in the account template, the
 `listAlbums`/`listPhotos`/`upload` commands, and the `com.palm.yandexdisk` entry in
 `../../photos-integration/patches/Utils.js.patch` (+ the Library icon in the CSS patch).
 

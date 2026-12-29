@@ -57,9 +57,9 @@ function createAdapter({ config, http, errors }) {
 		file: localPath, headers: { "Content-Type": "application/octet-stream" } }));
 
 	// Every page of a children listing -> the raw { value:[driveItem] }. A next link is only
-	// followed on Graph itself: the token goes nowhere else.
-	async function children(s, p) {
-		let page = (await call(s, "GET", API + p + "?$top=1000")) || {};
+	// followed on Graph itself: the token goes nowhere else. query: more of the query string.
+	async function children(s, p, query) {
+		let page = (await call(s, "GET", API + p + "?$top=1000" + (query || ""))) || {};
 		const value = (page.value || []).slice();
 		while (page["@odata.nextLink"]) {
 			const next = String(page["@odata.nextLink"]);
@@ -79,9 +79,15 @@ function createAdapter({ config, http, errors }) {
 		},
 
 		// The raw children of a special folder ("cameraroll"), for photos.js.
-		listSpecialChildren(s, special) {
-			return children(s, "/me/drive/special/" + encodeURIComponent(special) + "/children");
+		// thumbnails: each item with its thumbnails ($expand=thumbnails), which OneDrive for
+		// Business does not do.
+		listSpecialChildren(s, special, { thumbnails = false } = {}) {
+			return children(s, "/me/drive/special/" + encodeURIComponent(special) + "/children",
+				thumbnails ? "&$expand=thumbnails" : "");
 		},
+
+		// GET /me/drive/items/{id} -> the raw driveItem, with a fresh @microsoft.graph.downloadUrl.
+		getItem(s, id) { return call(s, "GET", API + itemPath(id)); },
 
 		async listFolder(s, folderId) {
 			const data = await children(s, childrenPath(folderId));

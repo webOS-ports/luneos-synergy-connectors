@@ -16,7 +16,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { fakePalmbus, fakeFetch, ask, json } = require("./lib/fakes.js");
+const { fakePalmbus, fakeFetch, ask, json, slowly } = require("./lib/fakes.js");
 
 const SVC = path.join(__dirname, "../../cloud/dropbox/service/com.palm.service.dropbox");
 const service = require(SVC);   // through package.json "main", as the launcher does
@@ -26,6 +26,7 @@ const CONTENT = "https://content.dropboxapi.com/2";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dropbox-test-"));
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+Config.PHOTO_TMP_DIR = path.join(TMP, "previews");
 const LOCAL = path.join(TMP, "local.bin");
 const LOCAL_BYTES = crypto.randomBytes(5000);
 fs.writeFileSync(LOCAL, LOCAL_BYTES);
@@ -65,7 +66,7 @@ test("the service: its bus name, and every method the old services.json had (plu
 	const { handle } = start([]);
 	assert.strictEqual(handle.name, "com.palm.service.dropbox");
 	assert.deepStrictEqual(handle.methods.map((m) => m.slice(1)).sort(), ["checkCredentials", "createFolder", "deleteItem", "deletePhoto",
-		"downloadFile", "exchangeCode", "getAuthorizeUrl", "info", "listAlbums", "listFolder", "listPhotos", "moveItem", "quit",
+		"downloadFile", "exchangeCode", "getAuthorizeUrl", "getPhoto", "info", "listAlbums", "listFolder", "listPhotos", "moveItem", "quit",
 		"upload", "uploadFile"]);
 	assert.strictEqual(require(path.join(SVC, "package.json")).main, "service.js");
 });
@@ -398,16 +399,99 @@ test("listAlbums: a folder that cannot be listed is the album with 0 images; no 
 	assert.strictEqual((await start([], { stored: null }).call("listAlbums", { accountId: "acc" }, PHOTOS)).errorCode, "NO_STORED_CREDENTIALS");
 });
 
-test("listPhotos: one temporary link per image, in turn; an image without a link is left out", async () => {
+const THUMB = /get_thumbnail_v2$/;
+const HEIC = { ".tag": "file", name: "IMG_2.HEIC", id: "id:P2", path_lower: "/camera uploads/img_2.heic", size: 3000000 };
+const BIG = { ".tag": "file", name: "pano.jpg", id: "id:P3", path_lower: "/camera uploads/pano.jpg", size: 25 * 1024 * 1024 };
+const PNG = { ".tag": "file", name: "b.png", id: "id:P4", path_lower: "/camera uploads/b.png", size: 1000 };
+const link = (q) => ({ status: 200, body: { link: "https://dl.example.test/" + body(q).path.split("/").pop(), metadata: { name: "N" } } });
+const fromFile = (u) => fs.readFileSync(u.slice("file://".length));
+
+test("listPhotos: a temporary link per image, asked in the folder's order; one without a link is left out; a failed preview: the whole picture", async () => {
 	const { call, requests } = start([
-		["POST", /list_folder$/, () => ({ status: 200, body: { entries: [JPG, FILE, Object.assign({}, JPG, { id: "id:P2", name: "b.png", path_lower: "/camera uploads/b.png" })] } })],
+		["POST", /list_folder$/, () => ({ status: 200, body: { entries: [JPG, FILE, PNG] } })],
+		["POST", THUMB, () => ({ status: 409, body: { error_summary: "unsupported_content/" } })],
 		["POST", /get_temporary_link$/, (q) => (body(q).path === "/camera uploads/b.png" ? { status: 409, body: {} } : { status: 200, body: { link: "https://dl.example.test/1" } })],
 	]);
 	const r = await call("listPhotos", { accountId: "acc", aid: "/Camera Uploads" }, PHOTOS);
 	assert.deepStrictEqual(r, { returnValue: true, photos: [{ pid: "id:P1", src_big: "https://dl.example.test/1", src_small: "https://dl.example.test/1",
 		caption: "IMG_1.JPG", type: "image", fileName: "IMG_1.JPG" }] });
-	assert.deepStrictEqual(requests.map((q) => q.url.replace(API, "")), ["/files/list_folder", "/files/get_temporary_link", "/files/get_temporary_link"]);
-	assert.deepStrictEqual(body(requests[1]), { path: "/camera uploads/img_1.jpg" });
+	assert.deepStrictEqual(requests.map((q) => q.url.replace(API, "").replace(CONTENT, "")),
+		["/files/list_folder", "/files/get_thumbnail_v2", "/files/get_thumbnail_v2", "/files/get_temporary_link", "/files/get_temporary_link"]);
+	assert.deepStrictEqual(body(requests[3]), { path: "/camera uploads/img_1.jpg" });
+});
+
+test("listPhotos: previews of what Dropbox can preview, fetched here with the token, kept in shape; the rest whole", async () => {
+	const { call, requests } = start([
+		["POST", /list_folder$/, () => ({ status: 200, body: { entries: [JPG, HEIC, BIG, PNG] } })],
+		["POST", THUMB, (q) => new Response(Buffer.from("thumb of " + arg(q).resource.path), { status: 200 })],
+		["POST", /get_temporary_link$/, link],
+	]);
+	const r = await call("listPhotos", { accountId: "acc", aid: "/Camera Uploads" }, PHOTOS);
+	assert.strictEqual(r.returnValue, true, JSON.stringify(r));
+	const [jpg, heic, big, png] = r.photos;
+	assert.deepStrictEqual(r.photos.map((p) => [p.pid, p.src_big, p.temporary]), [["id:P1", "https://dl.example.test/img_1.jpg", true],
+		["id:P2", "https://dl.example.test/img_2.heic", undefined], ["id:P3", "https://dl.example.test/pano.jpg", undefined],
+		["id:P4", "https://dl.example.test/b.png", true]]);
+	for (const [p, from] of [[jpg, JPG], [png, PNG]]) {
+		assert.ok(p.src_small.startsWith("file://" + Config.PHOTO_TMP_DIR + "/"), p.src_small);
+		assert.strictEqual(fromFile(p.src_small).toString(), "thumb of " + from.path_lower);
+		assert.ok(!p.src_small.includes("tok"));
+	}
+	assert.strictEqual(heic.src_small, heic.src_big, "HEIC: Dropbox makes no preview of it");
+	assert.strictEqual(big.src_small, big.src_big, "over 20 MB: no preview");
+	const thumbs = requests.filter((q) => THUMB.test(q.url));
+	assert.deepStrictEqual(thumbs.map((q) => arg(q)), [JPG, PNG].map((e) => ({ resource: { ".tag": "path", path: e.path_lower },
+		format: "jpeg", size: "w1024h768", mode: "bestfit" })));
+	assert.ok(thumbs.every((q) => q.url === CONTENT + "/files/get_thumbnail_v2" && q.headers.Authorization === "Bearer tok"));
+});
+
+test("listPhotos: what the caller has is listed without links and costs no request; out of time is left for later", async () => {
+	const routes = () => [
+		["POST", /list_folder$/, () => ({ status: 200, body: { entries: [JPG, PNG] } })],
+		["POST", THUMB, () => new Response(Buffer.from("t"), { status: 200 })],
+		["POST", /get_temporary_link$/, link],
+	];
+	let { call, requests } = start(routes());
+	let r = await call("listPhotos", { accountId: "acc", aid: "/Camera Uploads", have: ["id:P1"] }, PHOTOS);
+	assert.deepStrictEqual(r.photos[0], { pid: "id:P1", caption: "IMG_1.JPG", type: "image", fileName: "IMG_1.JPG" });
+	assert.strictEqual(r.photos[1].pid, "id:P4");
+	assert.ok(!requests.some((q) => /img_1/.test(q.headers["Dropbox-API-Arg"] || "") || /img_1/.test(JSON.stringify(q.body || ""))));
+	const copy = r.photos[1].src_small.slice("file://".length);
+	// the next listing, with both here: the copy the caller did not take goes, nothing is fetched
+	({ call, requests } = start(routes()));
+	r = await call("listPhotos", { accountId: "acc", aid: "/Camera Uploads", have: ["id:P1", "id:P4"] }, PHOTOS);
+	assert.deepStrictEqual(requests.map((q) => q.url.replace(API, "")), ["/files/list_folder"]);
+	assert.ok(!fs.existsSync(copy), "a copy left over is removed");
+	const keep = Config.PHOTO_FETCH_BUDGET_MS;
+	Config.PHOTO_FETCH_BUDGET_MS = -1;
+	try {
+		({ call, requests } = start(routes()));
+		r = await call("listPhotos", { accountId: "acc", aid: "/Camera Uploads", have: ["id:P1"] }, PHOTOS);
+		assert.deepStrictEqual(r.photos.map((p) => p.pid), ["id:P1"], "the photo whose preview was not begun waits");
+		assert.ok(!requests.some((q) => THUMB.test(q.url)));
+	} finally { Config.PHOTO_FETCH_BUDGET_MS = keep; }
+});
+
+test("getPhoto: a fresh temporary link for the pid, with the real name; no pid or no link is an error", async () => {
+	const { call, requests } = start([["POST", /get_temporary_link$/, (q) => (body(q).path === "id:none" ? { status: 200, body: {} } :
+		{ status: 200, body: { link: "https://dl.example.test/fresh", metadata: { name: "IMG_1.JPG" } } })]]);
+	assert.deepStrictEqual(await call("getPhoto", { accountId: "acc", aid: "/Camera Uploads", pid: "id:P1" }, PHOTOS),
+		{ returnValue: true, src_big: "https://dl.example.test/fresh", fileName: "IMG_1.JPG" });
+	assert.deepStrictEqual(body(requests[0]), { path: "id:P1" });
+	assert.strictEqual((await call("getPhoto", { accountId: "acc" }, PHOTOS)).errorCode, "MISSING_ARGS");
+	assert.strictEqual((await call("getPhoto", { accountId: "acc", pid: "id:none" }, PHOTOS)).errorCode, "DROPBOX_API_ERROR");
+});
+
+test("listPhotos: the links Config.CONCURRENCY at a time, the photos in the folder's order", async () => {
+	// Later requests answer first: the photos still come in the folder's order.
+	const imgs = Array.from({ length: 10 }, (_, i) => ({ ".tag": "file", name: "P" + i + ".jpg", id: "id:" + i, path_lower: "/camera uploads/p" + i + ".jpg" }));
+	const links = slowly((q) => ({ status: 200, body: { link: "https://dl.example.test/" + body(q).path.split("/").pop() } }), (q, n) => 40 - 3 * n);
+	const { call } = start([["POST", /list_folder$/, () => ({ status: 200, body: { entries: imgs } })], ["POST", /get_temporary_link$/, links.handler]]);
+	const r = await call("listPhotos", { accountId: "acc", aid: "/Camera Uploads" }, PHOTOS);
+	assert.deepStrictEqual(r.photos.map((p) => p.pid), imgs.map((e) => e.id));
+	assert.deepStrictEqual(r.photos.map((p) => p.src_big), imgs.map((e) => "https://dl.example.test/" + e.path_lower.split("/").pop()));
+	assert.strictEqual(links.max, Config.CONCURRENCY);
+	assert.ok(Config.CONCURRENCY > 1);
 });
 
 test("listPhotos: the listing failing fails the call", async () => {
@@ -440,7 +524,7 @@ function happy(q) {
 	if (/list_folder\/continue$/.test(u)) { return { status: 200, body: { entries: [Object.assign({}, JPG, { id: "id:P2", name: "2.jpg" })], has_more: false } }; }
 	if (/get_temporary_link$/.test(u)) { return { status: 200, body: { link: "https://dl.example.test/x" } }; }
 	if (/get_metadata$/.test(u)) { return { status: 200, body: { name: "a.jpg", path_lower: "/x/a.jpg" } }; }
-	if (/files\/download$/.test(u)) { return new Response(Buffer.from("bytes"), { status: 200 }); }
+	if (/files\/download$/.test(u) || /get_thumbnail_v2$/.test(u)) { return new Response(Buffer.from("bytes"), { status: 200 }); }
 	if (/files\/upload$/.test(u)) { return { status: 200, body: { id: "id:U", name: "n", size: 1 } }; }
 	return { status: 200, body: { metadata: { name: "m", path_lower: "/m" } } };
 }
@@ -451,7 +535,7 @@ const MODES = {
 	"no answer (network)": () => { throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" }); },
 	"a stalled reply": () => new Promise(() => {}),
 	"a 401 and a refused refresh": () => ({ status: 401, body: "{}" }),
-	"a reply that is not JSON": (q) => (/files\/download$/.test(q.url) ? { status: 200, body: "ok" } : { status: 200, body: "<html>" }),
+	"a reply that is not JSON": (q) => (/files\/download$|get_thumbnail_v2$/.test(q.url) ? { status: 200, body: "ok" } : { status: 200, body: "<html>" }),
 };
 
 // [method, payload, caller, { minSteps, tolerated(k) -> true when request k failing is absorbed }]
@@ -469,7 +553,10 @@ const OPS = [
 	["upload", { accountId: "acc", path: LOCAL }, PHOTOS],
 	["deletePhoto", { accountId: "acc", pid: "id:1" }, PHOTOS],
 	["listAlbums", { accountId: "acc" }, PHOTOS, { minSteps: 2, tolerated: () => true }],
-	["listPhotos", { accountId: "acc" }, PHOTOS, { minSteps: 4, tolerated: (k) => k >= 3 }],
+	// list_folder, list_folder/continue, then the two previews (a failed one: the whole picture),
+	// then the temporary links (a photo without one is left out)
+	["listPhotos", { accountId: "acc" }, PHOTOS, { minSteps: 6, tolerated: (k) => k >= 3 }],
+	["getPhoto", { accountId: "acc", pid: "id:P1" }, PHOTOS],
 ];
 
 for (const [label, payload, caller, opts = {}] of OPS) {

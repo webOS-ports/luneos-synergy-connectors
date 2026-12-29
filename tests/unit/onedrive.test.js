@@ -70,7 +70,7 @@ test("the service: its bus name, and every method the old services.json had (plu
 	const { handle } = start([]);
 	assert.strictEqual(handle.name, "com.palm.service.onedrive");
 	assert.deepStrictEqual(handle.methods.map((m) => m.slice(1)).sort(), ["checkCredentials", "createFolder", "deleteItem", "deletePhoto",
-		"downloadFile", "exchangeCode", "getAuthorizeUrl", "info", "listAlbums", "listFolder", "listPhotos", "moveItem", "quit",
+		"downloadFile", "exchangeCode", "getAuthorizeUrl", "getPhoto", "info", "listAlbums", "listFolder", "listPhotos", "moveItem", "quit",
 		"upload", "uploadFile"]);
 	assert.strictEqual(require(path.join(SVC, "package.json")).main, "service.js");
 	for (const f of ["services.json", "sources.json", "commands"]) { assert.ok(!fs.existsSync(path.join(SVC, f)), f); }
@@ -357,7 +357,50 @@ test("listPhotos: the images with their download URL, no request per photo; none
 		jpg("P1", "IMG_1.JPG", "https://dl.example.test/1"), fileItem, jpg("P2", "b.png", undefined)] } })]]);
 	assert.deepStrictEqual(await call("listPhotos", { accountId: "acc", aid: "cameraroll" }, PHOTOS), { returnValue: true, photos: [
 		{ pid: "P1", src_big: "https://dl.example.test/1", src_small: "https://dl.example.test/1", caption: "IMG_1.JPG", type: "image", fileName: "IMG_1.JPG" }] });
-	assert.strictEqual(requests.length, 1);
+	assert.deepStrictEqual(requests.map(line), ["GET " + API + "/me/drive/special/cameraroll/children?$top=1000&$expand=thumbnails"]);
+});
+
+const thumbs = (large) => [{ id: "0", small: { width: 96, height: 96, url: "https://th.example.test/s" },
+	medium: { width: 176, height: 176, url: "https://th.example.test/m" }, large }];
+
+test("listPhotos: src_small is each photo's large thumbnail (its own shape), from the same listing; none: the whole picture", async () => {
+	const withThumbs = (item, large) => Object.assign(item, { thumbnails: thumbs(large) });
+	const { call, requests } = start([["GET", /special\/cameraroll\/children/, () => ({ status: 200, body: { value: [
+		withThumbs(jpg("P1", "a.jpg", "https://dl.example.test/1"), { width: 800, height: 600, url: "https://th.example.test/1" }),
+		withThumbs(jpg("P2", "tall.jpg", "https://dl.example.test/2"), { width: 240, height: 800, url: "https://th.example.test/2" }),
+		jpg("P3", "c.heic", "https://dl.example.test/3"),
+		withThumbs(jpg("P4", "d.jpg", "https://dl.example.test/4"), { width: 800, height: 600, url: "http://th.example.test/4" }),
+		Object.assign(jpg("P5", "e.jpg", "https://dl.example.test/5"), { thumbnails: [] })] } })]]);
+	const r = await call("listPhotos", { accountId: "acc", aid: "cameraroll" }, PHOTOS);
+	assert.deepStrictEqual(r.photos.map((p) => [p.pid, p.src_big, p.src_small]), [
+		["P1", "https://dl.example.test/1", "https://th.example.test/1"], ["P2", "https://dl.example.test/2", "https://th.example.test/2"],
+		["P3", "https://dl.example.test/3", "https://dl.example.test/3"], ["P4", "https://dl.example.test/4", "https://dl.example.test/4"],
+		["P5", "https://dl.example.test/5", "https://dl.example.test/5"]]);
+	assert.strictEqual(requests.length, 1, "no request per photo");
+});
+
+test("listPhotos: a listing refused for its $expand (OneDrive for Business) is asked again without", async () => {
+	const { call, requests } = start([
+		["GET", /expand=thumbnails/, () => ({ status: 400, body: { error: { code: "invalidRequest" } } })],
+		["GET", /special\/cameraroll\/children/, () => ({ status: 200, body: { value: [jpg("P1", "a.jpg", "https://dl.example.test/1")] } })]]);
+	const r = await call("listPhotos", { accountId: "acc", aid: "cameraroll" }, PHOTOS);
+	assert.deepStrictEqual(r.photos.map((p) => [p.pid, p.src_small]), [["P1", "https://dl.example.test/1"]]);
+	assert.deepStrictEqual(requests.map(line), ["GET " + API + "/me/drive/special/cameraroll/children?$top=1000&$expand=thumbnails",
+		"GET " + API + "/me/drive/special/cameraroll/children?$top=1000"]);
+	// a server error is not a refused $expand: no second listing
+	const t = start([["GET", /./, () => ({ status: 503, body: "{}" })]]);
+	assert.deepStrictEqual((await t.call("listPhotos", { accountId: "acc" }, PHOTOS)).photos, []);
+	assert.strictEqual(t.requests.length, 1);
+});
+
+test("getPhoto: the item again, for a fresh download URL and its name; no pid or no URL is an error", async () => {
+	const { call, requests } = start([["GET", /items\/P1$/, () => ({ status: 200, body: jpg("P1", "IMG_1.JPG", "https://dl.example.test/fresh") })],
+		["GET", /items\/P2$/, () => ({ status: 200, body: jpg("P2", "b.jpg", undefined) })]]);
+	assert.deepStrictEqual(await call("getPhoto", { accountId: "acc", aid: "cameraroll", pid: "P1" }, PHOTOS),
+		{ returnValue: true, src_big: "https://dl.example.test/fresh", fileName: "IMG_1.JPG" });
+	assert.deepStrictEqual([line(requests[0]), requests[0].headers], ["GET " + API + "/me/drive/items/P1", AUTH]);
+	assert.strictEqual((await call("getPhoto", { accountId: "acc" }, PHOTOS)).errorCode, "MISSING_ARGS");
+	assert.strictEqual((await call("getPhoto", { accountId: "acc", pid: "P2" }, PHOTOS)).errorCode, "GRAPH_API_ERROR");
 });
 
 test("listPhotos: a Camera Roll that cannot be listed is an empty list, as before; no credentials is an error", async () => {
@@ -392,6 +435,7 @@ function happy(q) {
 		return { status: 200, body: { value: [jpg("P1", "1.jpg", "https://dl.example.test/1")], "@odata.nextLink": u.replace(/\?.*$/, "?$skiptoken=2") } };
 	}
 	if (/\/root\?\$select=id$/.test(u)) { return { status: 200, body: { id: "ROOT!1" } }; }
+	if (q.method === "GET" && /\/items\/P1$/.test(u)) { return { status: 200, body: jpg("P1", "1.jpg", "https://dl.example.test/1") }; }
 	if (q.method === "GET" && /\/content$/.test(u)) { return new Response(Buffer.from("bytes"), { status: 200 }); }
 	if (q.method === "DELETE") { return { status: 204 }; }
 	if (q.method === "POST") { return { status: 201, body: folderItem }; }
@@ -423,6 +467,7 @@ const OPS = [
 	["deletePhoto", { accountId: "acc", pid: "P1" }, PHOTOS],
 	["listAlbums", { accountId: "acc" }, PHOTOS, { minSteps: 2, tolerated: () => true }],
 	["listPhotos", { accountId: "acc" }, PHOTOS, { minSteps: 2, tolerated: () => true }],
+	["getPhoto", { accountId: "acc", pid: "P1" }, PHOTOS],
 ];
 
 for (const [label, payload, caller, opts = {}] of OPS) {

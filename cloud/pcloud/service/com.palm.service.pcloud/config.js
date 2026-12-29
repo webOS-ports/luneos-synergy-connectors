@@ -52,6 +52,8 @@ var Config = {
 
 	// --- _cloudcore generic wiring (read by _cloudcore/node) ----------------------------
 	SERVICE_NAME:  "com.palm.service.pcloud",
+	// Photos listings: how many requests (a link per photo, a count per folder) go at once.
+	CONCURRENCY: 4,
 	DISPLAY_NAME:  "pCloud",                 // exchangeCode username fallback
 	STATE:         "pcloud",                 // OAuth `state` + Atlas result-key stem
 	// pCloud's auth is LOCAL (region host, no PKCE, no refresh) so _cloudcore/node/oauth.js is
@@ -63,6 +65,12 @@ var Config = {
 	// Caller allow-lists enforced by _cloudcore/node/bus.js.
 	AUTH_APP_IDS:  ["com.palm.app.cloud-auth"],
 	FILE_APP_IDS:  ["org.webosports.app.documents", "org.webosports.app.documents-*", "com.palm.stark.files.service"],
+
+	// Photos (photos.js): previews from getthumbslinks at PREVIEW_SIZE without crop, which keeps
+	// the photo's shape inside that box (pCloud: width 16-2048, height 16-1024, each divisible
+	// by 4 or 5), PREVIEW_BATCH files a call.
+	PREVIEW_SIZE:  "1024x1024",
+	PREVIEW_BATCH: 100,
 
 	// Map a pCloud locationid (1/2) to its API host; fall back to the US default.
 	hostForLocation: function (locationid) {

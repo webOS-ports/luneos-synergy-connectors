@@ -127,6 +127,19 @@ function createAdapter({ config, http, errors }) {
 			return { url: "https://" + d.hosts[0] + d.path };
 		},
 
+		// GET /getthumbslinks?fileids=a,b,..&size=WxH (no crop: the shape is kept) -> Map fileid ->
+		// https://<hosts[0]><path>, which needs no token, for each file pCloud made a thumb of.
+		async getThumbLinks(s, fileIds, size) {
+			const d = (await get(s, "getthumbslinks", { fileids: fileIds.join(","), size })) || {};
+			const out = new Map();
+			for (const t of (Array.isArray(d.thumbs) ? d.thumbs : [])) {
+				if (t && Number(t.result) === 0 && Array.isArray(t.hosts) && t.hosts.length && t.path) {
+					out.set(String(t.fileid), "https://" + t.hosts[0] + t.path);
+				}
+			}
+			return out;
+		},
+
 		// The file link, then its bytes to localDest. exportMime is not pCloud's.
 		async downloadFile(s, fileId, localDest) {
 			const { url: link } = await adapter.getFileLink(s, fileId);

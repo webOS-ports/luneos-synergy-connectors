@@ -45,7 +45,9 @@ service/com.palm.service.pcloud/     node service on _cloudcore/node
                    create/rename/delete; region host per call; nonzero `result` -> PCLOUD_API_ERROR
   oauth2.js        pCloud's getAuthorizeUrl / exchangeCode: NO PKCE (ships a client_secret),
                    NO refresh (tokens are long-lived); region-host-aware token exchange
-  photos.js        listAlbums / listPhotos                       <- PHOTO.UPLOAD
+  photos.js        listAlbums / listPhotos / getPhoto            <- PHOTO.UPLOAD
+                   src_small: getthumbslinks 1024x1024 (no crop: the shape kept), for the
+                   files pCloud marks thumb:true; getPhoto: the getfilelink of one opened
 account/com.palm.pcloud.json   Synergy template: customUI validator -> the generic
                                com.palm.app.cloud-auth, DOCUMENTS + PHOTO.UPLOAD, permissions
 ```
