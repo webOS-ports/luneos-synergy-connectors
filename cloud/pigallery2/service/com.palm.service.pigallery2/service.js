@@ -10,9 +10,9 @@
  *
  *   login            { server, username, password } -> { username, alias, credentials:{ common } } open (login.js)
  *   checkCredentials { credentials:{ common } }  -> { username }                                 open
- *   listAlbums, listPhotos                       -> photos.js                                    open
+ *   listAlbums, listPhotos, getPhoto             -> photos.js                                    open
  *
- * Accounts calls checkCredentials with no app id, the Photos service listAlbums and listPhotos;
+ * Accounts calls checkCredentials with no app id, the Photos service listAlbums, listPhotos and getPhoto;
  * the bus role decides who reaches the service at all. There is no downloadFile: the Photos
  * service downloads the photos itself, with the session listPhotos hands it.
  */
