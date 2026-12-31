@@ -705,6 +705,99 @@ static void test_srtp_funnel(void)
     teardown(p);
 }
 
+/* The video source request of a meeting: what tm_video_tick sends after VSR, and when. */
+static GstBuffer *pull_rtcp(GstElement *sink)
+{
+    GstSample *smp = NULL;
+    GstBuffer *b = NULL;
+    g_signal_emit_by_name(sink, "try-pull-sample", (guint64)(300 * GST_MSECOND), &smp);
+    if (smp) { b = gst_buffer_ref(gst_sample_get_buffer(smp)); gst_sample_unref(smp); }
+    return b;
+}
+
+static void test_vsr_tick(void)
+{
+    setup();
+    GstElement *p = gst_pipeline_new("vsr");
+    GstElement *rtcp = el("appsrc", NULL), *sink = el("appsink", NULL);
+    GstCaps *c = gst_caps_new_empty_simple("application/x-rtcp");
+    g_object_set(rtcp, "caps", c, "format", GST_FORMAT_TIME, NULL);
+    gst_caps_unref(c);
+    g_object_set(sink, "sync", FALSE, "async", FALSE, NULL);
+    gst_bin_add_many(GST_BIN(p), rtcp, sink, NULL);
+    CHECK(gst_element_link(rtcp, sink));
+    CHECK(gst_element_set_state(p, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE);
+    g_tm.rtcp_out = rtcp;
+
+    /* nothing asked for: the tick sends nothing */
+    tm_video_tick(&g_tm);
+    GstBuffer *b = pull_rtcp(sink);
+    CHECK(b == NULL);
+    if (b) gst_buffer_unref(b);
+
+    /* asked for: at once, an empty receiver report and the request behind it, a key frame wanted */
+    tm_vsr_request(&g_tm, 202, 640, 360);
+    tm_video_tick(&g_tm);
+    b = pull_rtcp(sink);
+    CHECK(b != NULL);
+    if (b) {
+        guint8 d[8 + TV_VSR_MAX];
+        gsize n = gst_buffer_extract(b, 0, d, sizeof d);
+        CHECK(n == 108);
+        CHECK(d[0] == 0x80 && d[1] == 201 && d[3] == 1);               /* RR, no report blocks */
+        CHECK(d[4] == 0 && d[5] == 0 && d[6] == (4242 >> 8) && d[7] == (4242 & 0xff));
+        CHECK(d[8] == 0x8f && d[9] == 206);                            /* PSFB, FMT 15 */
+        CHECK(d[8 + 12 + 7] == 202);                                   /* the source asked for */
+        CHECK(d[8 + 12 + 9] == 1);                                     /* request id 1 */
+        CHECK(d[8 + 12 + 13] == 1);                                    /* key frame */
+        gst_buffer_unref(b);
+    }
+    /* not again at once; again 190 ms later, under the same id and without the key frame */
+    tm_video_tick(&g_tm);
+    b = pull_rtcp(sink);
+    CHECK(b == NULL);
+    if (b) gst_buffer_unref(b);
+    g_usleep(200 * 1000);
+    tm_video_tick(&g_tm);
+    b = pull_rtcp(sink);
+    CHECK(b != NULL);
+    if (b) {
+        guint8 d[8 + TV_VSR_MAX];
+        CHECK(gst_buffer_extract(b, 0, d, sizeof d) == 108);
+        CHECK(d[8 + 12 + 9] == 1 && d[8 + 12 + 13] == 0);
+        gst_buffer_unref(b);
+    }
+    CHECK(g_tm.vsr_sent == 2);
+
+    /* said again: the same id, from the start; another source or size: the next id */
+    tm_vsr_request(&g_tm, 202, 640, 360);
+    CHECK(g_tm.vsr_req == 1 && g_tm.vsr_sent == 0);
+    tm_vsr_request(&g_tm, 1021, 640, 360);
+    CHECK(g_tm.vsr_req == 2);
+    tm_vsr_request(&g_tm, 1021, 320, 180);
+    CHECK(g_tm.vsr_req == 3);
+
+    /* nobody's video: 32 bytes behind the report, and it stops after five */
+    tm_vsr_request(&g_tm, TV_VSR_SOURCE_NONE, 640, 360);
+    CHECK(g_tm.vsr_req == 4);
+    int sent = 0;
+    for (int i = 0; i < 8; i++) {
+        tm_video_tick(&g_tm);
+        b = pull_rtcp(sink);
+        if (b) {
+            CHECK(gst_buffer_get_size(b) == 8 + 32);
+            sent++;
+            gst_buffer_unref(b);
+        }
+        g_usleep(200 * 1000);
+    }
+    CHECK(sent == 5);
+    CHECK(!g_tm.vsr_on);
+    g_print("vsr tick: requests sent as due, %d for no source\n", sent);
+    g_tm.rtcp_out = NULL;
+    teardown(p);
+}
+
 /* Our shmsinks answer no allocation query (else the decoder fills the shm area and the receive
  * chain blocks); a plain shmsink offers its allocator (the control). */
 static guint allocation_params(GstElement *shm)
@@ -1318,6 +1411,7 @@ int main(int argc, char **argv)
     test_ice_own_thread();
     test_caller_srflx();
     test_srtp_funnel();
+    test_vsr_tick();
     test_shm_allocation(dir);
     test_camera_size();
     test_rx(h264, dir);

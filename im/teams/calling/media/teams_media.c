@@ -865,6 +865,19 @@ static void tm_video_force_keyframe(TeamsMedia *tm)
 
 /* Every TM_VTICK_MS on the media thread: keyframe requests, receiver reports and REMB, and
  * whether the far side's video is arriving. */
+/* VSR: whose video a meeting is asked for from now on. Another request has another id; the same
+ * one said again is sent again from the start under the id it had (with a new id each time, a
+ * meeting sent no video). */
+static void tm_vsr_request(TeamsMedia *tm, guint32 msi, unsigned w, unsigned h)
+{
+    g_mutex_lock(&tm->vlock);
+    if (!tm->vsr_on || tm->vsr_msi != msi || tm->vsr_w != w || tm->vsr_h != h)
+        tm->vsr_req++;
+    tm->vsr_msi = msi; tm->vsr_w = w; tm->vsr_h = h;
+    tm->vsr_sent = 0; tm->vsr_on = TRUE;
+    g_mutex_unlock(&tm->vlock);
+}
+
 static gboolean tm_video_tick(gpointer user)
 {
     TeamsMedia *tm = user;
@@ -916,7 +929,8 @@ static gboolean tm_video_tick(gpointer user)
                 g_message("teams_media: video source request %u sent (%u bytes)", (guint)tm->vsr_req, (guint)vn);
         }
         g_mutex_unlock(&tm->vlock);
-        tm_push_rtcp(tm, vsr, vn);
+        if (vn)
+            tm_push_rtcp(tm, vsr, vn);
     }
 
     if (g_atomic_int_get(&tm->key_wanted) && now - tm->last_key >= TM_PLI_INTERVAL_US) {
@@ -2027,13 +2041,7 @@ static int run_ipc(int is_caller)
             guint32 msi;
             unsigned vw, vh;
             if (!tv_parse_vsr_cmd(line, &msi, &vw, &vh)) { emit("ERR bad-vsr\n"); continue; }
-            g_mutex_lock(&g_tm.vlock);
-            /* another request has another id; the same one said again is sent again from the start */
-            if (!g_tm.vsr_on || g_tm.vsr_msi != msi || g_tm.vsr_w != vw || g_tm.vsr_h != vh)
-                g_tm.vsr_req++;
-            g_tm.vsr_msi = msi; g_tm.vsr_w = vw; g_tm.vsr_h = vh;
-            g_tm.vsr_sent = 0; g_tm.vsr_on = TRUE;
-            g_mutex_unlock(&g_tm.vlock);
+            tm_vsr_request(&g_tm, msi, vw, vh);
         } else if (g_str_has_prefix(line, "TURN ")) {
             /* How the phone is held (the Phone app's deviceOrientation), for what we send. */
             int turns;
