@@ -39,6 +39,10 @@
  *        VIDEO <0|1> [<w> <h> <kbps>]                        (the user turned our camera off/on;
  *                                                               optional: the size and bitrate to
  *                                                               send, from the far side's fmtp)
+ *        VSR <sourceId|any|none> <w> <h>                      (a meeting: whose video to ask for,
+ *                                                               and the largest picture to take;
+ *                                                               repeated to the meeting until
+ *                                                               another VSR)
  *        TURN <0..3>                                          (how the phone is held, the shell's
  *                                                               quarter turns: what we send is
  *                                                               turned to stay upright)
@@ -140,6 +144,13 @@ typedef struct {
      * plugin declares in the answer's video m-line. */
     gboolean      video;
     guint32       vtx_ssrc;
+    /* VSR: the source a meeting is asked for (under vlock). vsr_on while a request is repeated;
+     * a request for no source stops after its first five sends. */
+    gboolean      vsr_on;
+    guint32       vsr_msi;
+    unsigned      vsr_w, vsr_h, vsr_sent;
+    guint16       vsr_req;
+    gint64        vsr_last;
     GstElement   *vrx_caps;       /* ptdemux target for the H264 payload type */
     GstElement   *vtx_queue;      /* input of the persistent send tail; a camera head links here */
     GstElement   *vtx_head;       /* the camera bin while the camera is on */
@@ -423,10 +434,10 @@ static gboolean tm_stats_tick(gpointer user)
               g_atomic_int_get(&tm->stats.rr_cum_lost), g_atomic_int_get(&tm->stats.rr_frac),
               (guint)g_atomic_int_get(&tm->stats.rr_hseq));
     if (tm->video)
-        g_message("teams_media: video rx=%d pkts decoded=%d pli_sent=%d tx=%d pkts keyframes_asked=%d",
+        g_message("teams_media: video rx=%d pkts decoded=%d pli_sent=%d tx=%d pkts keyframes_asked=%d from=%u",
                   g_atomic_int_get(&tm->stats.v_rx_pkts), g_atomic_int_get(&tm->stats.v_decoded),
                   g_atomic_int_get(&tm->stats.v_pli_sent), g_atomic_int_get(&tm->stats.v_tx_pkts),
-                  g_atomic_int_get(&tm->stats.v_key_asked));
+                  g_atomic_int_get(&tm->stats.v_key_asked), (guint)g_atomic_int_get(&tm->peer_vssrc));
     return G_SOURCE_CONTINUE;
 }
 
@@ -886,6 +897,27 @@ static gboolean tm_video_tick(gpointer user)
         tm->last_pli = now;
     }
     tm_push_rtcp(tm, pkt, n);
+
+    /* The source a meeting is asked for, said again until it is another one. */
+    {
+        /* an empty receiver report first: a compound packet, which a request by itself is not */
+        guint8 vsr[8 + TV_VSR_MAX];
+        gsize vn = 0;
+        g_mutex_lock(&tm->vlock);
+        if (tm->vsr_on && tv_vsr_due(tm->vsr_sent, now - tm->vsr_last)) {
+            vsr[0] = 0x80; vsr[1] = 201; vsr[2] = 0; vsr[3] = 1;
+            vsr[4] = tm->vtx_ssrc >> 24; vsr[5] = tm->vtx_ssrc >> 16; vsr[6] = tm->vtx_ssrc >> 8; vsr[7] = tm->vtx_ssrc;
+            vn = 8 + tv_rtcp_build_vsr(tm->vtx_ssrc, tm->vsr_msi, tm->vsr_req, tm->vsr_sent == 0,
+                                       TV_PT_H264, tm->vsr_w, tm->vsr_h, vsr + 8);
+            tm->vsr_last = now;
+            if (++tm->vsr_sent >= 5 && tm->vsr_msi == TV_VSR_SOURCE_NONE)
+                tm->vsr_on = FALSE;
+            if (tm->vsr_sent == 1)
+                g_message("teams_media: video source request %u sent (%u bytes)", (guint)tm->vsr_req, (guint)vn);
+        }
+        g_mutex_unlock(&tm->vlock);
+        tm_push_rtcp(tm, vsr, vn);
+    }
 
     if (g_atomic_int_get(&tm->key_wanted) && now - tm->last_key >= TM_PLI_INTERVAL_US) {
         g_atomic_int_set(&tm->key_wanted, 0);
@@ -1990,6 +2022,18 @@ static int run_ipc(int is_caller)
             if (!started) { emit("ERR video-before-start\n"); continue; }
             if (on) { g_tm.vtx_w = vw; g_tm.vtx_h = vh; g_tm.vtx_kbps = vk; }
             tm_set_video(&g_tm, on);
+        } else if (g_str_has_prefix(line, "VSR ")) {
+            /* A meeting: whose video to ask for (sent from the video tick, once video is up). */
+            guint32 msi;
+            unsigned vw, vh;
+            if (!tv_parse_vsr_cmd(line, &msi, &vw, &vh)) { emit("ERR bad-vsr\n"); continue; }
+            g_mutex_lock(&g_tm.vlock);
+            /* another request has another id; the same one said again is sent again from the start */
+            if (!g_tm.vsr_on || g_tm.vsr_msi != msi || g_tm.vsr_w != vw || g_tm.vsr_h != vh)
+                g_tm.vsr_req++;
+            g_tm.vsr_msi = msi; g_tm.vsr_w = vw; g_tm.vsr_h = vh;
+            g_tm.vsr_sent = 0; g_tm.vsr_on = TRUE;
+            g_mutex_unlock(&g_tm.vlock);
         } else if (g_str_has_prefix(line, "TURN ")) {
             /* How the phone is held (the Phone app's deviceOrientation), for what we send. */
             int turns;

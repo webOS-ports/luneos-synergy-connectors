@@ -206,8 +206,64 @@ static void test_send_size(void)
     CHECK(tv_send_size(160, 160, 1, &w, &h) == 0 && w == 160 && h == 160);
 }
 
+static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
+
+static void test_vsr(void)
+{
+    uint8_t v[TV_VSR_MAX + 4];
+    uint32_t msi; unsigned w, h;
+    size_t n, i;
+
+    memset(v, 0xAA, sizeof v);
+    n = tv_rtcp_build_vsr(0x01020304, 1021, 7, 1, 107, 640, 360, v);
+    CHECK(n == 100 && v[100] == 0xAA);                       /* writes its length and no more */
+    CHECK(v[0] == (0x80 | 15) && v[1] == 206 && be16(v + 2) == 24);   /* 25 words */
+    CHECK(be32(v + 4) == 0x01020304 && be32(v + 8) == 1021);
+    CHECK(be16(v + 12) == 1 && be16(v + 14) == 88);          /* VSR, FCI of 20 + 68 */
+    CHECK(be32(v + 16) == 1021 && be16(v + 20) == 7 && be16(v + 22) == 0 && v[24] == 0);
+    CHECK(v[25] == 1 && v[26] == 1 && v[27] == 68 && be32(v + 28) == 0);
+    CHECK(v[32] == 107 && v[33] == 1 && v[34] == 0x02 && v[35] == 0x3f);
+    CHECK(be16(v + 36) == 640 && be16(v + 38) == 360);
+    CHECK(be32(v + 40) == 100000 && be32(v + 44) == 0 && be32(v + 48) == 10000);
+    CHECK(be16(v + 52) == 1);
+    for (i = 54; i < 72; i++) CHECK(v[i] == 0);              /* the rest of the bit rate histogram */
+    CHECK(be32(v + 72) == 0x1f && be16(v + 76) == 1 && be16(v + 78) == 0);
+    for (i = 80; i < 96; i++) CHECK(v[i] == 0);              /* quality histogram */
+    CHECK(be32(v + 96) == 640u * 360u);
+
+    n = tv_rtcp_build_vsr(9, 5, 8, 0, 107, 320, 240, v);
+    CHECK(n == 100 && v[25] == 0 && be16(v + 20) == 8);      /* no keyframe asked */
+
+    memset(v, 0xAA, sizeof v);
+    n = tv_rtcp_build_vsr(9, TV_VSR_SOURCE_NONE, 3, 0, 107, 640, 360, v);
+    CHECK(n == 32 && v[32] == 0xAA && be16(v + 2) == 7);     /* no entry */
+    CHECK(be32(v + 8) == 0xFFFFFFFFu && be32(v + 16) == 0xFFFFFFFFu);
+    CHECK(be16(v + 14) == 20 && v[26] == 0 && v[27] == 68);
+    n = tv_rtcp_build_vsr(9, TV_VSR_SOURCE_ANY, 3, 0, 107, 640, 360, v);
+    CHECK(n == 100 && be32(v + 16) == 0xFFFFFFFEu && v[26] == 1);
+
+    CHECK(tv_parse_vsr_cmd("VSR 1021 640 360", &msi, &w, &h) && msi == 1021 && w == 640 && h == 360);
+    CHECK(tv_parse_vsr_cmd("VSR any 320 240", &msi, &w, &h) && msi == TV_VSR_SOURCE_ANY && w == 320);
+    CHECK(tv_parse_vsr_cmd("VSR none 1 1", &msi, &w, &h) && msi == TV_VSR_SOURCE_NONE);
+    CHECK(!tv_parse_vsr_cmd("VSR 0 640 360", &msi, &w, &h));
+    CHECK(!tv_parse_vsr_cmd("VSR 4294967295 640 360", &msi, &w, &h));
+    CHECK(!tv_parse_vsr_cmd("VSR 4294967294 640 360", &msi, &w, &h));
+    CHECK(!tv_parse_vsr_cmd("VSR -5 640 360", &msi, &w, &h));
+    CHECK(!tv_parse_vsr_cmd("VSR 12x 640 360", &msi, &w, &h));
+    CHECK(!tv_parse_vsr_cmd("VSR 12 640", &msi, &w, &h));
+    CHECK(!tv_parse_vsr_cmd("VSR 12 640 360 1", &msi, &w, &h));
+    CHECK(!tv_parse_vsr_cmd("VSR 12 0 360", &msi, &w, &h));
+    CHECK(!tv_parse_vsr_cmd("VSR 12 640 9000", &msi, &w, &h));
+    CHECK(!tv_parse_vsr_cmd("VIDEO 1", &msi, &w, &h) && !tv_parse_vsr_cmd(NULL, &msi, &w, &h));
+
+    CHECK(tv_vsr_due(0, 0));
+    CHECK(!tv_vsr_due(1, 189999) && tv_vsr_due(1, 190000) && tv_vsr_due(4, 190000));
+    CHECK(!tv_vsr_due(5, 190000) && !tv_vsr_due(5, 2999999) && tv_vsr_due(5, 3000000) && tv_vsr_due(50, 3000000));
+}
+
 int main(void)
 {
+    test_vsr();
     test_video_cmd();
     test_turn();
     test_send_size();

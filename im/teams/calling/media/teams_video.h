@@ -64,6 +64,29 @@ size_t tv_rtcp_build_remb(uint32_t sender_ssrc, uint32_t media_ssrc, uint64_t bi
 /* A PLI (PSFB FMT 1) from sender_ssrc about media_ssrc into out (12 bytes). Returns 12. */
 size_t tv_rtcp_build_pli(uint32_t sender_ssrc, uint32_t media_ssrc, uint8_t out[12]);
 
+/* A Video Source Request ([MS-RTP] 2.2.12.2: PSFB, FMT 15, application layer feedback type 1).
+ * A meeting sends nobody's video until it is asked for: the request names the source (the
+ * sourceId of that participant's video stream in the meeting's roster) and what of it we can
+ * take. msi TV_VSR_SOURCE_NONE asks for no source and carries no entry (w and h are not read);
+ * TV_VSR_SOURCE_ANY leaves the choice to the meeting. One entry otherwise: H264 at payload type
+ * pt, constrained baseline, up to w x h at up to 30 pictures a second. request_id is the same
+ * for every repeat of a request and another one for another request. keyframe asks for a
+ * keyframe with it. Returns the length written, at most TV_VSR_MAX. */
+#define TV_VSR_SOURCE_NONE 0xFFFFFFFFu
+#define TV_VSR_SOURCE_ANY  0xFFFFFFFEu
+#define TV_VSR_MAX 100
+size_t tv_rtcp_build_vsr(uint32_t sender_ssrc, uint32_t msi, uint16_t request_id, int keyframe,
+                         uint8_t pt, unsigned w, unsigned h, uint8_t out[TV_VSR_MAX]);
+
+/* "VSR <source> <w> <h>": the source to ask a meeting for and the largest picture to take.
+ * source is a roster sourceId, "any" or "none". Returns 0 if the line is not that. */
+int tv_parse_vsr_cmd(const char *line, uint32_t *msi, unsigned *w, unsigned *h);
+
+/* Whether a request is due again: [MS-RTP] 4.13 has a request sent five times 190 ms apart, and
+ * then every 3 s (it is how the meeting knows we still watch). sent is how often it went out,
+ * since_us the time since the last. */
+int tv_vsr_due(unsigned sent, int64_t since_us);
+
 /* 1 if the compound RTCP packet p asks media_ssrc for a keyframe (a PLI naming it, or a FIR with an
  * entry for it), 0 if not, -1 if p is not RTCP. */
 int tv_rtcp_wants_keyframe(const uint8_t *p, size_t n, uint32_t media_ssrc);
