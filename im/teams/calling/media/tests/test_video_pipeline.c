@@ -749,7 +749,7 @@ static void test_vsr_tick(void)
         CHECK(d[8] == 0x8f && d[9] == 206);                            /* PSFB, FMT 15 */
         CHECK(d[8 + 12 + 7] == 202);                                   /* the source asked for */
         CHECK(d[8 + 12 + 9] == 1);                                     /* request id 1 */
-        CHECK(d[8 + 12 + 13] == 1);                                    /* key frame */
+        CHECK(d[8 + 12 + 13] == 0x80);                                 /* key frame: the K bit */
         gst_buffer_unref(b);
     }
     /* not again at once; again 190 ms later, under the same id and without the key frame */

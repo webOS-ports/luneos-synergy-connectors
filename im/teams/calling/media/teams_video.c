@@ -147,7 +147,7 @@ size_t tv_rtcp_build_vsr(uint32_t sender_ssrc, uint32_t msi, uint16_t request_id
     wr32(f + 4, msi);
     wr16(f + 8, request_id);
     /* f[10..11] reserved, f[12] version 0 */
-    f[13] = keyframe ? 1 : 0;
+    f[13] = keyframe ? 0x80 : 0;                    /* K is the first bit of the byte, seven reserved follow */
     f[14] = (uint8_t)entries;
     f[15] = 68;                                     /* the length of an entry */
     if (!entries)
