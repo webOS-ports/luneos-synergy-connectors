@@ -705,6 +705,99 @@ static void test_srtp_funnel(void)
     teardown(p);
 }
 
+/* The video source request of a meeting: what tm_video_tick sends after VSR, and when. */
+static GstBuffer *pull_rtcp(GstElement *sink)
+{
+    GstSample *smp = NULL;
+    GstBuffer *b = NULL;
+    g_signal_emit_by_name(sink, "try-pull-sample", (guint64)(300 * GST_MSECOND), &smp);
+    if (smp) { b = gst_buffer_ref(gst_sample_get_buffer(smp)); gst_sample_unref(smp); }
+    return b;
+}
+
+static void test_vsr_tick(void)
+{
+    setup();
+    GstElement *p = gst_pipeline_new("vsr");
+    GstElement *rtcp = el("appsrc", NULL), *sink = el("appsink", NULL);
+    GstCaps *c = gst_caps_new_empty_simple("application/x-rtcp");
+    g_object_set(rtcp, "caps", c, "format", GST_FORMAT_TIME, NULL);
+    gst_caps_unref(c);
+    g_object_set(sink, "sync", FALSE, "async", FALSE, NULL);
+    gst_bin_add_many(GST_BIN(p), rtcp, sink, NULL);
+    CHECK(gst_element_link(rtcp, sink));
+    CHECK(gst_element_set_state(p, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE);
+    g_tm.rtcp_out = rtcp;
+
+    /* nothing asked for: the tick sends nothing */
+    tm_video_tick(&g_tm);
+    GstBuffer *b = pull_rtcp(sink);
+    CHECK(b == NULL);
+    if (b) gst_buffer_unref(b);
+
+    /* asked for: at once, an empty receiver report and the request behind it, a key frame wanted */
+    tm_vsr_request(&g_tm, 202, 640, 360);
+    tm_video_tick(&g_tm);
+    b = pull_rtcp(sink);
+    CHECK(b != NULL);
+    if (b) {
+        guint8 d[8 + TV_VSR_MAX];
+        gsize n = gst_buffer_extract(b, 0, d, sizeof d);
+        CHECK(n == 108);
+        CHECK(d[0] == 0x80 && d[1] == 201 && d[3] == 1);               /* RR, no report blocks */
+        CHECK(d[4] == 0 && d[5] == 0 && d[6] == (4242 >> 8) && d[7] == (4242 & 0xff));
+        CHECK(d[8] == 0x8f && d[9] == 206);                            /* PSFB, FMT 15 */
+        CHECK(d[8 + 12 + 7] == 202);                                   /* the source asked for */
+        CHECK(d[8 + 12 + 9] == 1);                                     /* request id 1 */
+        CHECK(d[8 + 12 + 13] == 0x80);                                 /* key frame: the K bit */
+        gst_buffer_unref(b);
+    }
+    /* not again at once; again 190 ms later, under the same id and without the key frame */
+    tm_video_tick(&g_tm);
+    b = pull_rtcp(sink);
+    CHECK(b == NULL);
+    if (b) gst_buffer_unref(b);
+    g_usleep(200 * 1000);
+    tm_video_tick(&g_tm);
+    b = pull_rtcp(sink);
+    CHECK(b != NULL);
+    if (b) {
+        guint8 d[8 + TV_VSR_MAX];
+        CHECK(gst_buffer_extract(b, 0, d, sizeof d) == 108);
+        CHECK(d[8 + 12 + 9] == 1 && d[8 + 12 + 13] == 0);
+        gst_buffer_unref(b);
+    }
+    CHECK(g_tm.vsr_sent == 2);
+
+    /* said again: the same id, from the start; another source or size: the next id */
+    tm_vsr_request(&g_tm, 202, 640, 360);
+    CHECK(g_tm.vsr_req == 1 && g_tm.vsr_sent == 0);
+    tm_vsr_request(&g_tm, 1021, 640, 360);
+    CHECK(g_tm.vsr_req == 2);
+    tm_vsr_request(&g_tm, 1021, 320, 180);
+    CHECK(g_tm.vsr_req == 3);
+
+    /* nobody's video: 32 bytes behind the report, and it stops after five */
+    tm_vsr_request(&g_tm, TV_VSR_SOURCE_NONE, 640, 360);
+    CHECK(g_tm.vsr_req == 4);
+    int sent = 0;
+    for (int i = 0; i < 8; i++) {
+        tm_video_tick(&g_tm);
+        b = pull_rtcp(sink);
+        if (b) {
+            CHECK(gst_buffer_get_size(b) == 8 + 32);
+            sent++;
+            gst_buffer_unref(b);
+        }
+        g_usleep(200 * 1000);
+    }
+    CHECK(sent == 5);
+    CHECK(!g_tm.vsr_on);
+    g_print("vsr tick: requests sent as due, %d for no source\n", sent);
+    g_tm.rtcp_out = NULL;
+    teardown(p);
+}
+
 /* Our shmsinks answer no allocation query (else the decoder fills the shm area and the receive
  * chain blocks); a plain shmsink offers its allocator (the control). */
 static guint allocation_params(GstElement *shm)
@@ -1046,6 +1139,7 @@ static void test_selfview_from_sent(const char *h264, const char *dir)
 }
 
 /* The decoder's caps as the probe sees them. */
+static int rx_picture;   /* the picture feed_rx_caps speaks for */
 static void feed_rx_caps(GstElement *dec, int w, int h)
 {
     GstPad *src = gst_element_get_static_pad(dec, "src");
@@ -1055,7 +1149,7 @@ static void feed_rx_caps(GstElement *dec, int w, int h)
     memset(&info, 0, sizeof info);
     info.type = GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM;
     info.data = gst_event_new_caps(c);
-    tm_probe_vrxcaps(src, &info, &g_tm);
+    tm_probe_vrxcaps(src, &info, &g_tm.vslot[rx_picture]);
     gst_event_unref(GST_EVENT(info.data));
     gst_caps_unref(c);
     gst_object_unref(src);
@@ -1105,6 +1199,7 @@ static void test_rx_portrait(const char *dir)
     CHECK(tm_video_rx_build(&g_tm, p));
     GstElement *dec = gst_bin_get_by_name(GST_BIN(p), "rxv-dec"), *shm = gst_bin_get_by_name(GST_BIN(p), "rxv-shm");
     CHECK(dec && shm && g_tm.vrx_size);
+    CHECK(tm_video_slot_mix(&g_tm, &g_tm.vslot[0]));    /* as its stream's arrival does */
     if (dec && shm && g_tm.vrx_size) {
         CHECK(rx_caps_are(g_tm.vrx_size, 640, 480));
         feed_rx_caps(dec, 640, 480);                    /* the default size: nothing new to say */
@@ -1139,6 +1234,119 @@ static void test_rx_portrait(const char *dir)
         CHECK(rx_caps_are(g_tm.vrx_size, 174, 142));
     }
     if (dec) gst_object_unref(dec);
+    if (shm) gst_object_unref(shm);
+    teardown(p);
+    g_unsetenv("TEAMS_MEDIA_VIDEO_SHM");
+    g_free(sock);
+}
+
+/* Where a picture is in the frame: its size there, its place, and whether it is shown. */
+static gboolean picture_at(int i, int w, int h, int x, int y)
+{
+    TmVSlot *vs = &g_tm.vslot[i];
+    gint px = -1, py = -1, pw = -1, ph = -1;
+    gdouble alpha = -1;
+    if (!vs->mix) return FALSE;
+    g_object_get(vs->mix, "xpos", &px, "ypos", &py, "width", &pw, "height", &ph, "alpha", &alpha, NULL);
+    return rx_caps_are(vs->size, w, h) && pw == w && ph == h && px == x && py == y && alpha == 1.0;
+}
+
+static gboolean picture_hidden(int i)
+{
+    gdouble alpha = -1;
+    if (!g_tm.vslot[i].mix) return TRUE;
+    g_object_get(g_tm.vslot[i].mix, "alpha", &alpha, NULL);
+    return alpha == 0.0;
+}
+
+static void picture_stops(int i)
+{
+    g_mutex_lock(&g_tm.vlock);
+    g_tm.vslot[i].dec = g_get_monotonic_time() - TM_PEER_GONE_US - 1;
+    g_mutex_unlock(&g_tm.vlock);
+    tm_video_layout(&g_tm);
+}
+
+/* A meeting's cameras, each a picture: one has the frame to itself, two are one above the other,
+ * three or four a grid; an upright one keeps its shape in its tile; one that stops leaves. */
+static void test_rx_pictures(const char *dir)
+{
+    setup();
+    gchar *sock = g_build_filename(dir, "teams-pictures.sock", NULL);
+    g_setenv("TEAMS_MEDIA_VIDEO_SHM", sock, TRUE);
+    GstElement *p = gst_pipeline_new("rx");
+    CHECK(tm_video_rx_build(&g_tm, p));
+    GstElement *shm = gst_bin_get_by_name(GST_BIN(p), "rxv-shm");
+    GstElement *dec[TM_VSLOTS] = { gst_bin_get_by_name(GST_BIN(p), "rxv-dec"), gst_bin_get_by_name(GST_BIN(p), "rxv1-dec"),
+                                   gst_bin_get_by_name(GST_BIN(p), "rxv2-dec"), gst_bin_get_by_name(GST_BIN(p), "rxv3-dec") };
+    CHECK(shm && dec[0] && dec[1] && dec[2] && dec[3] && g_tm.vrx_canvas);
+    if (shm && dec[0] && dec[1] && dec[2] && dec[3] && g_tm.vrx_canvas) {
+        /* nothing is shown before a picture has a stream, and no frame goes out */
+        GstPad *sink = gst_element_get_static_pad(shm, "sink");
+        GstPadProbeInfo info;
+        memset(&info, 0, sizeof info);
+        info.type = GST_PAD_PROBE_TYPE_BUFFER;
+        CHECK(tm_probe_vshm(sink, &info, &g_tm) == GST_PAD_PROBE_DROP);
+        CHECK(events_with("VSHM ") == 0);
+        for (int i = 0; i < TM_VSLOTS; i++) CHECK(g_tm.vslot[i].mix == NULL);
+
+        CHECK(tm_video_slot_mix(&g_tm, &g_tm.vslot[0]));
+        rx_picture = 0;
+        feed_rx_caps(dec[0], 1280, 720);                /* one: the frame is its own */
+        CHECK(rx_caps_are(g_tm.vrx_canvas, 640, 360) && picture_at(0, 640, 360, 0, 0));
+        feed_rx_frame(shm);
+        last_vshm_is(sock, 640, 360);
+
+        CHECK(tm_video_slot_mix(&g_tm, &g_tm.vslot[1]));
+        rx_picture = 1;
+        feed_rx_caps(dec[1], 360, 640);                 /* two: above each other, the upright one in its shape */
+        CHECK(rx_caps_are(g_tm.vrx_canvas, 640, 720));
+        CHECK(picture_at(0, 640, 360, 0, 0));
+        CHECK(picture_at(1, 202, 360, 218, 360));
+        feed_rx_frame(shm);
+        last_vshm_is(sock, 640, 720);
+        CHECK(events_with("VSHM ") == 2);
+        feed_rx_frame(shm);                             /* said once */
+        CHECK(events_with("VSHM ") == 2);
+
+        CHECK(tm_video_slot_mix(&g_tm, &g_tm.vslot[3]));
+        rx_picture = 3;
+        feed_rx_caps(dec[3], 640, 360);                 /* three, the third picture still without a stream: a grid */
+        CHECK(rx_caps_are(g_tm.vrx_canvas, 640, 360));
+        CHECK(picture_at(0, 320, 180, 0, 0));
+        CHECK(picture_at(1, 100, 180, 430, 0));
+        CHECK(picture_at(3, 320, 180, 0, 180));
+        CHECK(g_tm.vslot[2].mix == NULL);
+        feed_rx_frame(shm);
+        last_vshm_is(sock, 640, 360);
+
+        CHECK(tm_video_slot_mix(&g_tm, &g_tm.vslot[2]));
+        rx_picture = 2;
+        feed_rx_caps(dec[2], 320, 240);                 /* four; a 4:3 one has bars at its sides */
+        CHECK(picture_at(0, 320, 180, 0, 0) && picture_at(1, 100, 180, 430, 0));
+        CHECK(picture_at(2, 240, 180, 40, 180) && picture_at(3, 320, 180, 320, 180));
+        CHECK(events_with("VSHM ") == 3);                /* the frame's size did not change */
+
+        picture_stops(1);                               /* one stops: three again, it is out of the frame */
+        CHECK(picture_hidden(1));
+        CHECK(picture_at(0, 320, 180, 0, 0) && picture_at(2, 240, 180, 360, 0) && picture_at(3, 320, 180, 0, 180));
+        picture_stops(0);
+        picture_stops(3);                               /* one left: the frame is its own again, in its shape */
+        CHECK(picture_hidden(0) && picture_hidden(3));
+        CHECK(rx_caps_are(g_tm.vrx_canvas, 320, 240) && picture_at(2, 320, 240, 0, 0));
+        feed_rx_frame(shm);
+        last_vshm_is(sock, 320, 240);
+        picture_stops(2);                               /* none: no frame goes out */
+        CHECK(tm_probe_vshm(sink, &info, &g_tm) == GST_PAD_PROBE_DROP);
+        rx_picture = 1;
+        feed_rx_caps(dec[1], 360, 640);                 /* and one comes back, alone and upright */
+        CHECK(rx_caps_are(g_tm.vrx_canvas, 360, 640) && picture_at(1, 360, 640, 0, 0));
+        CHECK(tm_probe_vshm(sink, &info, &g_tm) == GST_PAD_PROBE_OK);
+        last_vshm_is(sock, 360, 640);
+        rx_picture = 0;
+        gst_object_unref(sink);
+    }
+    for (int i = 0; i < TM_VSLOTS; i++) if (dec[i]) gst_object_unref(dec[i]);
     if (shm) gst_object_unref(shm);
     teardown(p);
     g_unsetenv("TEAMS_MEDIA_VIDEO_SHM");
@@ -1318,6 +1526,7 @@ int main(int argc, char **argv)
     test_ice_own_thread();
     test_caller_srflx();
     test_srtp_funnel();
+    test_vsr_tick();
     test_shm_allocation(dir);
     test_camera_size();
     test_rx(h264, dir);
@@ -1327,6 +1536,7 @@ int main(int argc, char **argv)
     test_tx(h264, dir);
     test_selfview_from_sent(h264, dir);
     test_rx_portrait(dir);
+    test_rx_pictures(dir);
     test_turned_description();
     test_selfview_turned(h264, dir);
     g_ptr_array_unref(events);

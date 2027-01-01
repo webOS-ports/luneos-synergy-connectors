@@ -4,6 +4,7 @@
 #include "teams_video.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
@@ -128,6 +129,72 @@ size_t tv_rtcp_build_pli(uint32_t sender_ssrc, uint32_t media_ssrc, uint8_t out[
     return 12;
 }
 
+size_t tv_rtcp_build_vsr(uint32_t sender_ssrc, uint32_t msi, uint16_t request_id, int keyframe,
+                         uint8_t pt, unsigned w, unsigned h, uint8_t out[TV_VSR_MAX])
+{
+    int entries = msi == TV_VSR_SOURCE_NONE ? 0 : 1;
+    size_t fci = 20 + 68 * (size_t)entries, n = 12 + fci;
+    uint8_t *f = out + 12, *e = f + 20;
+
+    memset(out, 0, n);
+    out[0] = 0x80 | 15;                             /* V=2, FMT=15 (application layer feedback) */
+    out[1] = 206;                                   /* PSFB */
+    wr16(out + 2, (uint16_t)(n / 4 - 1));
+    wr32(out + 4, sender_ssrc);
+    wr32(out + 8, msi);                             /* the media source is the one asked for */
+    wr16(f, 1);                                     /* AFB type: VSR */
+    wr16(f + 2, (uint16_t)fci);                     /* the FCI's size, these two fields included */
+    wr32(f + 4, msi);
+    wr16(f + 8, request_id);
+    /* f[10..11] reserved, f[12] version 0 */
+    f[13] = keyframe ? 0x80 : 0;                    /* K is the first bit of the byte, seven reserved follow */
+    f[14] = (uint8_t)entries;
+    f[15] = 68;                                     /* the length of an entry */
+    if (!entries)
+        return n;
+    e[0] = pt;
+    e[1] = 1;                                       /* UCConfig mode 1, the only one allowed */
+    e[2] = 0x02;                                    /* constrained baseline only */
+    e[3] = 0x3f;                                    /* any aspect ratio: we scale what comes */
+    wr16(e + 4, (uint16_t)(w > 0xffff ? 0xffff : w));
+    wr16(e + 6, (uint16_t)(h > 0xffff ? 0xffff : h));
+    wr32(e + 8, 100000);                            /* minimum bit rate, bits per second */
+    wr32(e + 16, 10000);                            /* bit rate per histogram level */
+    wr16(e + 20, 1);                                /* one receiver, in the lowest level */
+    wr32(e + 40, 0x1f);                             /* 7.5, 12.5, 15, 25 and 30 pictures a second */
+    wr16(e + 44, 1);                                /* one receiver that takes only this payload type */
+    wr32(e + 64, (uint32_t)w * (uint32_t)h);        /* the most pixels in a picture */
+    return n;
+}
+
+int tv_parse_vsr_cmd(const char *line, uint32_t *msi, unsigned *w, unsigned *h)
+{
+    char src[16], tail;
+    unsigned long id;
+    char *end;
+
+    if (!line || sscanf(line, "VSR %15s %u %u%c", src, w, h, &tail) != 3)
+        return 0;
+    if (!*w || !*h || *w > 8192 || *h > 8192)
+        return 0;
+    if (!strcmp(src, "any")) { *msi = TV_VSR_SOURCE_ANY; return 1; }
+    if (!strcmp(src, "none")) { *msi = TV_VSR_SOURCE_NONE; return 1; }
+    if (src[0] < '0' || src[0] > '9')
+        return 0;
+    id = strtoul(src, &end, 10);
+    if (*end || id == 0 || id >= TV_VSR_SOURCE_ANY)
+        return 0;
+    *msi = (uint32_t)id;
+    return 1;
+}
+
+int tv_vsr_due(unsigned sent, int64_t since_us)
+{
+    if (!sent)
+        return 1;
+    return since_us >= (sent < 5 ? 190000 : 3000000);
+}
+
 /* Calls fn on each packet of a compound RTCP packet until it returns nonzero; that value, 0 when
  * every packet was seen, or -1 if p is not RTCP. */
 static int each_rtcp(const uint8_t *p, size_t n, int (*fn)(const uint8_t *h, size_t len, void *u), void *u)
@@ -226,6 +293,43 @@ int tv_parse_turn_cmd(const char *line, int *turns)
         return 0;
     *turns = line[5] - '0';
     return 1;
+}
+
+int tv_parse_vrange_cmd(const char *line, int *picture, uint32_t *lo, uint32_t *hi)
+{
+    unsigned long long v[3];
+    const char *p = line;
+    if (strncmp(p, "VRANGE ", 7))
+        return 0;
+    p += 7;
+    for (int i = 0; i < 3; i++) {
+        char *end = NULL;
+        if (*p < '0' || *p > '9')
+            return 0;
+        v[i] = strtoull(p, &end, 10);
+        if (end - p > 10 || *end != (i < 2 ? ' ' : '\0'))
+            return 0;
+        p = end + 1;
+    }
+    if (v[0] >= TV_PICTURES || v[1] < 1 || v[2] > 0xFFFFFFFFull || v[1] > v[2])
+        return 0;
+    *picture = (int)v[0];
+    *lo = (uint32_t)v[1];
+    *hi = (uint32_t)v[2];
+    return 1;
+}
+
+int tv_stream_picture(const uint32_t *lo, const uint32_t *hi, int n, uint32_t ssrc)
+{
+    int told = 0;
+    for (int i = 0; i < n; i++) {
+        if (!hi[i])
+            continue;
+        told = 1;
+        if (ssrc >= lo[i] && ssrc <= hi[i])
+            return i;
+    }
+    return told ? -1 : -2;
 }
 
 const char *tv_send_direction(int device_turns)
