@@ -39,6 +39,8 @@
  *        VIDEO <0|1> [<w> <h> <kbps>]                        (the user turned our camera off/on;
  *                                                               optional: the size and bitrate to
  *                                                               send, from the far side's fmtp)
+ *        VRANGE <picture> <lo> <hi>                           (a meeting: the SSRCs picture's video
+ *                                                               comes under; see tv_parse_vrange_cmd)
  *        VSR <sourceId|any|none> <w> <h>                      (a meeting: whose video to ask for,
  *                                                               and the largest picture to take;
  *                                                               repeated to the meeting until
@@ -54,6 +56,9 @@
  *                                                               a=x-ssrc-range)
  *        VSSRC <n>                                            (our video SSRC, only when this device
  *                                                               can do video; for the video m-line)
+ *        VSLOTS <n>                                           (after VSSRC: the far side's video streams
+ *                                                               it shows at once, laid out in the one
+ *                                                               frame VSHM names)
  *        VSHM, VPREVIEW, VTX, PEERVIDEO, VIDEOERR             (video events, see the video section)
  *        CAND <candidate:... sdp line>                        (our local ICE candidate)
  *        AUDIOD <0|1>
@@ -94,6 +99,24 @@
 #define SRTP_CIPHER_GCM256 "aes-256-gcm"
 #define SRTP_AUTH_NULL     "null"          /* GCM is AEAD -> no separate auth transform */
 #define TM_GCM_MASTER_SIZE 44              /* AEAD_AES_256_GCM: 32-byte key || 12-byte salt */
+
+/* A far side's video stream and the chain that decodes it. A one-to-one call has one; a meeting
+ * sends one on each video section it was asked to fill, each under an SSRC of its own. Slot 0 is
+ * the first stream seen: the receiver reports, the REMB and the RTCP source request are its. */
+#define TM_VSLOTS TV_PICTURES
+typedef struct {
+    void         *tm;
+    int           i;
+    GstElement   *head;           /* its funnel: where the SSRC demuxer's pads for it link, one a stream */
+    guint32       lo, hi;         /* under vlock: the SSRCs that are this picture's (VRANGE); hi 0: not told */
+    GstElement   *size;           /* capsfilter: the size its picture has in the frame */
+    GstPad       *mix;            /* its pad on the compositor */
+    gint          ssrc;           /* atomic: the stream's SSRC, 0 while the slot is free */
+    gint          w, h;           /* under layout_lock: the decoded picture's size, 0 none yet */
+    gint64        dec;            /* under vlock: its last decoded frame */
+    gint          pli_wanted;     /* atomic: its decoder wants a keyframe (slot 0: tm->pli_wanted) */
+    gint64        last_pli;       /* media thread only */
+} TmVSlot;
 
 typedef struct {
     GMainContext *ctx;
@@ -151,7 +174,12 @@ typedef struct {
     unsigned      vsr_w, vsr_h, vsr_sent;
     guint16       vsr_req;
     gint64        vsr_last;
-    GstElement   *vrx_caps;       /* ptdemux target for the H264 payload type */
+    GstElement   *vrx_caps;       /* ptdemux target for the H264 payload type: the SSRC demuxer */
+    TmVSlot       vslot[TM_VSLOTS]; /* one receive chain a far-side video stream (a meeting sends several) */
+    GstElement   *vrx_mix;        /* the compositor that lays the pictures out */
+    GstElement   *vrx_canvas;     /* capsfilter: the size of the frame the pictures are laid out in */
+    GMutex        layout_lock;    /* the layout: which slots are shown, and where (tm_video_layout) */
+    gint          vshown;         /* atomic: bit i set while slot i is in the published frame */
     GstElement   *vtx_queue;      /* input of the persistent send tail; a camera head links here */
     GstElement   *vtx_head;       /* the camera bin while the camera is on */
     GstElement   *vtx_cam;        /* the droidcamsrc in it, if any (start-capture, orientation) */
@@ -593,8 +621,9 @@ static GstCaps *tm_i420_caps(int w, int h)
 }
 
 /* One received video packet, before the jitter buffer: statistics and the far side's SSRC. */
-static void tm_video_rx_packet(TeamsMedia *tm, GstBuffer *b)
+static void tm_video_rx_packet(TmVSlot *vs, GstBuffer *b)
 {
+    TeamsMedia *tm = vs->tm;
     GstMapInfo m;
     TvRtp r;
     if (!gst_buffer_map(b, &m, GST_MAP_READ))
@@ -602,9 +631,11 @@ static void tm_video_rx_packet(TeamsMedia *tm, GstBuffer *b)
     if (tv_rtp_parse(m.data, m.size, &r) == 0) {
         gint64 now = g_get_monotonic_time();
         g_atomic_int_inc(&tm->stats.v_rx_pkts);
-        g_atomic_int_set(&tm->peer_vssrc, (gint)r.ssrc);
+        if (vs->i == 0)
+            g_atomic_int_set(&tm->peer_vssrc, (gint)r.ssrc);
         g_mutex_lock(&tm->vlock);
-        tv_rx_stats_update(&tm->vstats, r.ssrc, r.seq);
+        if (vs->i == 0)
+            tv_rx_stats_update(&tm->vstats, r.ssrc, r.seq);
         if (!tm->v_first)
             tm->v_first = now;
         tm->v_last = now;
@@ -615,13 +646,13 @@ static void tm_video_rx_packet(TeamsMedia *tm, GstBuffer *b)
 
 static GstPadProbeReturn tm_probe_vrx(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
-    TeamsMedia *tm = user;
+    TmVSlot *vs = user;
     (void)pad;
     if (info->type & GST_PAD_PROBE_TYPE_BUFFER_LIST) {
         GstBufferList *l = GST_PAD_PROBE_INFO_BUFFER_LIST(info);
-        for (guint i = 0; i < gst_buffer_list_length(l); i++) tm_video_rx_packet(tm, gst_buffer_list_get(l, i));
+        for (guint i = 0; i < gst_buffer_list_length(l); i++) tm_video_rx_packet(vs, gst_buffer_list_get(l, i));
     } else {
-        tm_video_rx_packet(tm, GST_PAD_PROBE_INFO_BUFFER(info));
+        tm_video_rx_packet(vs, GST_PAD_PROBE_INFO_BUFFER(info));
     }
     return GST_PAD_PROBE_OK;
 }
@@ -629,21 +660,23 @@ static GstPadProbeReturn tm_probe_vrx(GstPad *pad, GstPadProbeInfo *info, gpoint
 /* rtph264depay asks upstream for a keyframe (GstForceKeyUnit) when it lost data: send a PLI. */
 static GstPadProbeReturn tm_probe_vkey(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
-    TeamsMedia *tm = user;
+    TmVSlot *vs = user;
+    TeamsMedia *tm = vs->tm;
     GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
     (void)pad;
     if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_CUSTOM_UPSTREAM && gst_event_has_name(ev, "GstForceKeyUnit"))
-        g_atomic_int_set(&tm->pli_wanted, 1);
+        g_atomic_int_set(vs->i == 0 ? &tm->pli_wanted : &vs->pli_wanted, 1);
     return GST_PAD_PROBE_OK;
 }
 
 static GstPadProbeReturn tm_probe_vdec(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
-    TeamsMedia *tm = user;
+    TmVSlot *vs = user;
+    TeamsMedia *tm = vs->tm;
     (void)pad; (void)info;
     g_atomic_int_inc(&tm->stats.v_decoded);
     g_mutex_lock(&tm->vlock);
-    tm->v_dec = g_get_monotonic_time();
+    vs->dec = tm->v_dec = g_get_monotonic_time();
     g_mutex_unlock(&tm->vlock);
     return GST_PAD_PROBE_OK;
 }
@@ -664,34 +697,100 @@ static void tm_rx_frame_size(gint w, gint h, gint *ow, gint *oh)
     *oh = (gint) MAX(lh & ~(gint64) 1, 2);
 }
 
-/* Streaming thread: the decoder's caps. Publish the picture in its own orientation, and have the
- * next frame announce the size again when that changes it. */
+/* Lay the pictures out in the frame that is published, and say its size anew when it changed.
+ * One picture has the frame to itself, in its own shape (tm_rx_frame_size); two are one above the
+ * other, in 640x360 each; three or four are in a grid of 320x180, each in its own shape there. A slot is shown from its decoder's
+ * first caps until no frame of its was decoded for TM_PEER_GONE_US. Called from the streaming
+ * threads (a decoder's caps) and the media thread (a stream came or went). */
+static void tm_video_layout(TeamsMedia *tm)
+{
+    gint64 now = g_get_monotonic_time(), dec[TM_VSLOTS];
+    int shown[TM_VSLOTS], n = 0, cw, ch, mask = 0;
+
+    g_mutex_lock(&tm->vlock);
+    for (int i = 0; i < TM_VSLOTS; i++) dec[i] = tm->vslot[i].dec;
+    g_mutex_unlock(&tm->vlock);
+    g_mutex_lock(&tm->layout_lock);
+    for (int i = 0; i < TM_VSLOTS; i++) {
+        TmVSlot *vs = &tm->vslot[i];
+        if (vs->mix && vs->w > 0 && vs->h > 0 && dec[i] && now - dec[i] < TM_PEER_GONE_US) {
+            shown[n++] = i;
+            mask |= 1 << i;
+        }
+    }
+    if (n == 0) {
+        g_atomic_int_set(&tm->vshown, 0);
+        g_mutex_unlock(&tm->layout_lock);
+        return;
+    }
+    if (n == 1) tm_rx_frame_size(tm->vslot[shown[0]].w, tm->vslot[shown[0]].h, &cw, &ch);
+    else if (n == 2) { cw = 640; ch = 720; }
+    else { cw = 640; ch = 360; }
+    for (int i = 0; i < TM_VSLOTS; i++) {
+        if (tm->vslot[i].mix && !(mask & (1 << i)))
+            g_object_set(tm->vslot[i].mix, "alpha", 0.0, NULL);
+    }
+    for (int k = 0; k < n; k++) {
+        TmVSlot *vs = &tm->vslot[shown[k]];
+        int tw = n == 1 ? cw : n == 2 ? 640 : 320, th = n == 1 ? ch : n == 2 ? 360 : 180;
+        int x = n >= 3 ? (k & 1) * 320 : 0, y = n == 2 ? k * 360 : n >= 3 ? (k >> 1) * 180 : 0;
+        if (n > 1) {
+            /* a picture keeps its shape in its tile (a phone's camera is upright), black beside it */
+            int fw = tw, fh = (int)((gint64)tw * vs->h / vs->w);
+            if (fh > th) { fh = th; fw = (int)((gint64)th * vs->w / vs->h); }
+            fw = MAX(fw & ~1, 2);
+            fh = MAX(fh & ~1, 2);
+            x += ((tw - fw) / 2) & ~1;
+            y += ((th - fh) / 2) & ~1;
+            tw = fw;
+            th = fh;
+        }
+        GstCaps *tc = tm_i420_caps(tw, th);
+        g_object_set(vs->size, "caps", tc, NULL);
+        gst_caps_unref(tc);
+        g_object_set(vs->mix, "xpos", x, "ypos", y, "width", tw, "height", th, "alpha", 1.0, NULL);
+    }
+    if (tm->vrx_canvas) {
+        GstCaps *cc = tm_i420_caps(cw, ch);
+        g_object_set(tm->vrx_canvas, "caps", cc, NULL);
+        gst_caps_unref(cc);
+    }
+    if (mask != g_atomic_int_get(&tm->vshown) || cw != g_atomic_int_get(&tm->vrx_w) || ch != g_atomic_int_get(&tm->vrx_h))
+        g_message("teams_media: %d picture%s, published at %dx%d", n, n == 1 ? "" : "s", cw, ch);
+    g_atomic_int_set(&tm->vshown, mask);
+    if (cw != g_atomic_int_get(&tm->vrx_w) || ch != g_atomic_int_get(&tm->vrx_h)) {
+        g_atomic_int_set(&tm->vrx_w, cw);
+        g_atomic_int_set(&tm->vrx_h, ch);
+        g_atomic_int_set(&tm->vrx_announced, 0);
+    }
+    g_mutex_unlock(&tm->layout_lock);
+}
+
+/* Streaming thread: a decoder's caps. Its picture takes its place in the frame (tm_video_layout). */
 static GstPadProbeReturn tm_probe_vrxcaps(GstPad *pad, GstPadProbeInfo *info, gpointer user)
 {
-    TeamsMedia *tm = user;
+    TmVSlot *vs = user;
+    TeamsMedia *tm = vs->tm;
     GstEvent *ev = GST_PAD_PROBE_INFO_EVENT(info);
     (void)pad;
     if (!ev || GST_EVENT_TYPE(ev) != GST_EVENT_CAPS)
         return GST_PAD_PROBE_OK;
     GstCaps *caps = NULL;
-    gint w = 0, h = 0, ow, oh;
+    gint w = 0, h = 0;
     gst_event_parse_caps(ev, &caps);
     const GstStructure *st = caps && gst_caps_get_size(caps) > 0 ? gst_caps_get_structure(caps, 0) : NULL;
     if (!st || !gst_structure_get_int(st, "width", &w) || !gst_structure_get_int(st, "height", &h) ||
         w <= 0 || h <= 0)
         return GST_PAD_PROBE_OK;
-    tm_rx_frame_size(w, h, &ow, &oh);
-    g_message("teams_media: far side's picture %dx%d, published at %dx%d", w, h, ow, oh);
-    if (ow == g_atomic_int_get(&tm->vrx_w) && oh == g_atomic_int_get(&tm->vrx_h))
-        return GST_PAD_PROBE_OK;
-    if (tm->vrx_size) {
-        GstCaps *vc = tm_i420_caps(ow, oh);
-        g_object_set(tm->vrx_size, "caps", vc, NULL);
-        gst_caps_unref(vc);
-    }
-    g_atomic_int_set(&tm->vrx_w, ow);
-    g_atomic_int_set(&tm->vrx_h, oh);
-    g_atomic_int_set(&tm->vrx_announced, 0);
+    g_message("teams_media: far side's picture %d is %dx%d", vs->i, w, h);
+    g_mutex_lock(&tm->layout_lock);
+    vs->w = w;
+    vs->h = h;
+    g_mutex_unlock(&tm->layout_lock);
+    g_mutex_lock(&tm->vlock);
+    vs->dec = g_get_monotonic_time();   /* shown from now on; its first frame follows these caps */
+    g_mutex_unlock(&tm->vlock);
+    tm_video_layout(tm);
     return GST_PAD_PROBE_OK;
 }
 
@@ -701,6 +800,8 @@ static GstPadProbeReturn tm_probe_vshm(GstPad *pad, GstPadProbeInfo *info, gpoin
 {
     TeamsMedia *tm = user;
     (void)info;
+    if (!g_atomic_int_get(&tm->vshown))
+        return GST_PAD_PROBE_DROP;   /* the compositor's empty frame: no picture is shown */
     if (g_atomic_int_compare_and_exchange(&tm->vrx_announced, 0, 1)) {
         GstElement *shm = gst_pad_get_parent_element(pad);
         gchar *path = NULL;
@@ -715,19 +816,108 @@ static GstPadProbeReturn tm_probe_vshm(GstPad *pad, GstPadProbeInfo *info, gpoin
     return GST_PAD_PROBE_OK;
 }
 
-/* The receive branch, added to pipeline; tm->vrx_caps is where rtpptdemux links PT 107. Nothing
- * runs until the far side sends video. FALSE (and nothing added) without one of its elements. */
-static gboolean tm_video_rx_build(TeamsMedia *tm, GstElement *pipeline)
+/* Give a slot its pad on the compositor, now that it has a stream. Not before: the compositor
+ * asks every pad's upstream for its latency, and with a chain that nothing feeds the answer is
+ * none, after which it waits for all of them and puts out no frame (two frames were decoded, then
+ * none). */
+static gboolean tm_video_slot_mix(TeamsMedia *tm, TmVSlot *vs)
 {
-    GstElement *e[10] = {
-        mk("capsfilter", "rxv-rtpcaps"), mk("rtpjitterbuffer", "rxv-jitterbuf"), mk("rtph264depay", "rxv-depay"),
-        mk("h264parse", "rxv-parse"), mk("avdec_h264", "rxv-dec"), mk("videoconvert", "rxv-conv"),
-        mk("videoscale", "rxv-scale"), mk("capsfilter", "rxv-caps"), mk("queue", "rxv-queue"),
-        mk("shmsink", "rxv-shm"),
-    };
-    for (int i = 0; i < 10; i++) {
-        if (!e[i]) {
-            tm_drop_elements(e, 10);
+    GstPad *src = gst_element_get_static_pad(vs->size, "src");
+    GstPad *mp = tm->vrx_mix ? gst_element_request_pad_simple(tm->vrx_mix, "sink_%u") : NULL;
+    if (mp) {
+        /* a picture that stops is not held in the frame; tm_video_layout takes it out after it */
+        if (g_object_class_find_property(G_OBJECT_GET_CLASS(mp), "max-last-buffer-repeat"))
+            g_object_set(mp, "max-last-buffer-repeat", (guint64)TM_PEER_GONE_US * 1000, NULL);
+        g_object_set(mp, "alpha", 0.0, NULL);
+    }
+    gboolean ok = src && mp && gst_pad_link(src, mp) == GST_PAD_LINK_OK;
+    if (src) gst_object_unref(src);
+    if (!ok) {
+        if (mp) {
+            gst_element_release_request_pad(tm->vrx_mix, mp);
+            gst_object_unref(mp);
+        }
+        g_printerr("teams_media: picture %d could not be linked into the frame\n", vs->i);
+        return FALSE;
+    }
+    g_mutex_lock(&tm->layout_lock);
+    vs->mix = mp;   /* borrowed: the pad is the compositor's for as long as the pipeline */
+    g_mutex_unlock(&tm->layout_lock);
+    gst_object_unref(mp);
+    return TRUE;
+}
+
+/* The SSRC demuxer found a video stream. In a meeting it is the picture whose range has its SSRC
+ * (VRANGE), so a picture stays where it is when its stream is replaced, and whichever comes first;
+ * one outside every range is dropped. Where no range was told it gets the next free slot. */
+static void tm_on_video_ssrc(GstElement *demux, guint ssrc, GstPad *pad, gpointer user)
+{
+    TeamsMedia *tm = user;
+    GstPad *sink = NULL;
+    int slot = -1;
+    (void)demux;
+    guint32 lo[TM_VSLOTS], hi[TM_VSLOTS];
+    g_mutex_lock(&tm->vlock);
+    for (int i = 0; i < TM_VSLOTS; i++) {
+        lo[i] = tm->vslot[i].lo;
+        hi[i] = tm->vslot[i].hi;
+    }
+    g_mutex_unlock(&tm->vlock);
+    slot = tv_stream_picture(lo, hi, TM_VSLOTS, ssrc);
+    if (slot >= 0 && tm->vslot[slot].head) {
+        g_atomic_int_set(&tm->vslot[slot].ssrc, (gint)ssrc);
+    } else if (slot == -2) {
+        slot = -1;
+        for (int i = 0; i < TM_VSLOTS && slot < 0; i++) {
+            if (tm->vslot[i].head && g_atomic_int_compare_and_exchange(&tm->vslot[i].ssrc, 0, (gint)ssrc))
+                slot = i;
+        }
+    } else {
+        slot = -1;
+    }
+    if (slot >= 0 && !tm->vslot[slot].mix && !tm_video_slot_mix(tm, &tm->vslot[slot]))
+        slot = -1;
+    if (slot >= 0) {
+        sink = gst_element_request_pad_simple(tm->vslot[slot].head, "sink_%u");
+    } else {
+        GstElement *fs = mk("fakesink", NULL);
+        if (fs) {
+            g_object_set(fs, "sync", FALSE, "async", FALSE, NULL);
+            gst_bin_add(GST_BIN(tm->pipeline), fs);
+            gst_element_sync_state_with_parent(fs);
+            sink = gst_element_get_static_pad(fs, "sink");
+        }
+    }
+    if (sink) {
+        GstPadLinkReturn r = gst_pad_link(pad, sink);
+        gst_object_unref(sink);
+        g_message("teams_media: video stream %u -> %s %d (%s)", ssrc, slot >= 0 ? "picture" : "dropped, no slot", slot,
+                  r == GST_PAD_LINK_OK ? "linked" : "LINK FAILED");
+    }
+}
+
+/* One stream's chain, from its RTP to its picture at the size it has in the frame. */
+static gboolean tm_video_slot_build(TeamsMedia *tm, GstElement *pipeline, int i, GstElement *mix)
+{
+    TmVSlot *vs = &tm->vslot[i];
+    static const char *const factory[8] = { "capsfilter", "rtpjitterbuffer", "rtph264depay", "h264parse", "avdec_h264",
+                                            "videoconvert", "videoscale", "capsfilter" };
+    static const char *const role[8] = { "rtpcaps", "jitterbuf", "depay", "parse", "dec", "conv", "scale", "caps" };
+    GstElement *e[8];
+    /* a picture's stream can be replaced by another of its range (the meeting sends a camera at
+     * another size under another SSRC): each gets a pad on this funnel */
+    gchar *fname = i ? g_strdup_printf("rxv%d-in", i) : g_strdup("rxv-in");
+    GstElement *in = mk("funnel", fname);
+    g_free(fname);
+    if (!in)
+        return FALSE;
+    for (int k = 0; k < 8; k++) {
+        gchar *name = i ? g_strdup_printf("rxv%d-%s", i, role[k]) : g_strdup_printf("rxv-%s", role[k]);
+        e[k] = mk(factory[k], name);
+        g_free(name);
+        if (!e[k]) {
+            tm_drop_elements(e, k);
+            gst_object_unref(in);
             return FALSE;
         }
     }
@@ -745,26 +935,93 @@ static gboolean tm_video_rx_build(TeamsMedia *tm, GstElement *pipeline)
     GstCaps *vc = tm_i420_caps(TM_VIDEO_W, TM_VIDEO_H);
     g_object_set(e[7], "caps", vc, NULL);
     gst_caps_unref(vc);
-    tm_configure_shm(e[8], e[9], tm_env_or("TEAMS_MEDIA_VIDEO_SHM", TM_VIDEO_SHM));
-
-    for (int i = 0; i < 10; i++)
-        gst_bin_add(GST_BIN(pipeline), e[i]);
-    for (int i = 0; i + 1 < 10; i++) {
-        if (!gst_element_link(e[i], e[i + 1])) {
-            g_printerr("teams_media: video receive link %d failed\n", i);
+    gst_bin_add(GST_BIN(pipeline), in);
+    for (int k = 0; k < 8; k++)
+        gst_bin_add(GST_BIN(pipeline), e[k]);
+    if (!gst_element_link(in, e[0])) {
+        g_printerr("teams_media: video receive funnel of picture %d failed\n", i);
+        return FALSE;
+    }
+    for (int k = 0; k + 1 < 8; k++) {
+        if (!gst_element_link(e[k], e[k + 1])) {
+            g_printerr("teams_media: video receive link %d of picture %d failed\n", k, i);
             return FALSE;
         }
     }
-    tm_add_probe(e[0], "sink", GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BUFFER_LIST, tm_probe_vrx, tm);
-    tm_add_probe(e[2], "sink", GST_PAD_PROBE_TYPE_EVENT_UPSTREAM, tm_probe_vkey, tm);
-    tm_add_probe(e[4], "src", GST_PAD_PROBE_TYPE_BUFFER, tm_probe_vdec, tm);
-    tm_add_probe(e[4], "src", GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, tm_probe_vrxcaps, tm);
-    tm_add_probe(e[9], "sink", GST_PAD_PROBE_TYPE_BUFFER, tm_probe_vshm, tm);
+    (void)mix;
+    vs->tm = tm;
+    vs->i = i;
+    vs->head = in;
+    vs->size = e[7];
+    tm_add_probe(e[0], "sink", GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BUFFER_LIST, tm_probe_vrx, (TeamsMedia *)vs);
+    tm_add_probe(e[2], "sink", GST_PAD_PROBE_TYPE_EVENT_UPSTREAM, tm_probe_vkey, (TeamsMedia *)vs);
+    tm_add_probe(e[4], "src", GST_PAD_PROBE_TYPE_BUFFER, tm_probe_vdec, (TeamsMedia *)vs);
+    tm_add_probe(e[4], "src", GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, tm_probe_vrxcaps, (TeamsMedia *)vs);
+    return TRUE;
+}
+
+/* The compositor, live: it puts out frames by the clock whether or not a picture has one, so one
+ * that stalls does not hold the others. "force-live" can only be given when the element is made. */
+static GstElement *tm_mk_mixer(const char *name)
+{
+    GstElementFactory *f = gst_element_factory_find("compositor");
+    GstElement *e = NULL;
+    if (f) {
+        GstPluginFeature *loaded = gst_plugin_feature_load(GST_PLUGIN_FEATURE(f));
+        GType t = loaded ? gst_element_factory_get_element_type(GST_ELEMENT_FACTORY(loaded)) : G_TYPE_INVALID;
+        GObjectClass *k = t != G_TYPE_INVALID ? g_type_class_ref(t) : NULL;
+        if (k && g_object_class_find_property(k, "force-live"))
+            e = gst_element_factory_make_full("compositor", "name", name, "force-live", TRUE, NULL);
+        if (k) g_type_class_unref(k);
+        if (loaded) gst_object_unref(loaded);
+        gst_object_unref(f);
+    }
+    return e ? e : mk("compositor", name);
+}
+
+/* The receive branch, added to pipeline; tm->vrx_caps is where rtpptdemux links PT 107. Nothing
+ * runs until the far side sends video. FALSE (and nothing added) without one of its elements. */
+static gboolean tm_video_rx_build(TeamsMedia *tm, GstElement *pipeline)
+{
+    GstElement *e[5] = {
+        mk("rtpssrcdemux", "rxv-ssrcdemux"), tm_mk_mixer("rxv-mix"), mk("capsfilter", "rxv-canvas"),
+        mk("queue", "rxv-queue"), mk("shmsink", "rxv-shm"),
+    };
+    for (int i = 0; i < 5; i++) {
+        if (!e[i]) {
+            tm_drop_elements(e, 5);
+            return FALSE;
+        }
+    }
+    /* black where no picture is; a frame goes out when it is due, whichever pictures have one */
+    g_object_set(e[1], "background", 1, NULL);
+    tm_try_set(e[1], "ignore-inactive-pads", "true");
+    /* its frames are timed from the first picture's: timed from zero it would be as far behind
+     * the pictures as the call is old, and hold them back (two frames were decoded, then none) */
+    tm_try_set(e[1], "start-time-selection", "first");
+    GstCaps *vc = tm_i420_caps(TM_VIDEO_W, TM_VIDEO_H);
+    g_object_set(e[2], "caps", vc, NULL);
+    gst_caps_unref(vc);
+    tm_configure_shm(e[3], e[4], tm_env_or("TEAMS_MEDIA_VIDEO_SHM", TM_VIDEO_SHM));
+    for (int i = 0; i < 5; i++)
+        gst_bin_add(GST_BIN(pipeline), e[i]);
+    if (!gst_element_link_many(e[1], e[2], e[3], e[4], NULL)) {
+        g_printerr("teams_media: video receive tail link failed\n");
+        return FALSE;
+    }
+    for (int i = 0; i < TM_VSLOTS; i++) {
+        if (!tm_video_slot_build(tm, pipeline, i, e[1]))
+            return FALSE;
+    }
+    g_signal_connect(e[0], "new-ssrc-pad", G_CALLBACK(tm_on_video_ssrc), tm);
+    tm_add_probe(e[4], "sink", GST_PAD_PROBE_TYPE_BUFFER, tm_probe_vshm, tm);
     tm->vrx_caps = e[0];
-    tm->vrx_size = e[7];
+    tm->vrx_size = tm->vslot[0].size;
+    tm->vrx_canvas = e[2];
+    tm->vrx_mix = e[1];
     g_atomic_int_set(&tm->vrx_w, TM_VIDEO_W);
     g_atomic_int_set(&tm->vrx_h, TM_VIDEO_H);
-    g_message("teams_media: video receive branch up");
+    g_message("teams_media: video receive branch up, %d pictures", TM_VSLOTS);
     return TRUE;
 }
 
@@ -938,6 +1195,32 @@ static gboolean tm_video_tick(gpointer user)
         g_atomic_int_inc(&tm->stats.v_key_asked);
         tm->last_key = now;
         tm_video_force_keyframe(tm);
+    }
+
+    {
+        int alive = 0;
+        for (int i = 0; i < TM_VSLOTS; i++) {
+            TmVSlot *vs = &tm->vslot[i];
+            guint32 ss = (guint32)g_atomic_int_get(&vs->ssrc);
+            g_mutex_lock(&tm->vlock);
+            gint64 sdec = vs->dec;
+            g_mutex_unlock(&tm->vlock);
+            if (sdec && now - sdec < TM_PEER_GONE_US)
+                alive |= 1 << i;
+            /* slot 0's is sent above, with its report */
+            if (i && ss && g_atomic_int_get(&vs->pli_wanted) && now - vs->last_pli >= TM_PLI_INTERVAL_US) {
+                guint8 p[8 + 12];
+                p[0] = 0x80; p[1] = 201; p[2] = 0; p[3] = 1;   /* an empty receiver report: a compound packet */
+                p[4] = tm->vtx_ssrc >> 24; p[5] = tm->vtx_ssrc >> 16; p[6] = tm->vtx_ssrc >> 8; p[7] = tm->vtx_ssrc;
+                gsize pn = 8 + tv_rtcp_build_pli(tm->vtx_ssrc, ss, p + 8);
+                g_atomic_int_set(&vs->pli_wanted, 0);
+                g_atomic_int_inc(&tm->stats.v_pli_sent);
+                vs->last_pli = now;
+                tm_push_rtcp(tm, p, pn);
+            }
+        }
+        if (alive != g_atomic_int_get(&tm->vshown))
+            tm_video_layout(tm);
     }
 
     gint arriving = dec && now - dec < TM_PEER_GONE_US ? 1 : 0;
@@ -1740,6 +2023,7 @@ static int tm_start(int is_caller, const char *rx_master_b64, const char *remote
     /* Never 0, which is how a stats line says "none yet". */
     do { g_tm.tx_ssrc = g_random_int(); } while (!g_tm.tx_ssrc);
     g_mutex_init(&g_tm.vlock);
+    g_mutex_init(&g_tm.layout_lock);
     g_tm.event_cb = event_cb;
     g_tm.video = tm_video_available();
     if (g_tm.video)
@@ -1842,6 +2126,7 @@ static void tm_stop(void)
     if (g_tm.ctx) { g_main_context_unref(g_tm.ctx); g_tm.ctx = NULL; }
     g_mutex_clear(&g_tm.key_lock);
     g_mutex_clear(&g_tm.vlock);
+    g_mutex_clear(&g_tm.layout_lock);
 }
 
 /* ------------------------------------------------------------------ IPC ------------------------ */
@@ -1950,6 +2235,7 @@ static int run_ipc(int is_caller)
             emit("TXKEY %s\n", txk ? txk : "");
             emit("SSRC %u\n", g_tm.tx_ssrc);
             if (g_tm.video) emit("VSSRC %u\n", g_tm.vtx_ssrc);
+            if (g_tm.video) emit("VSLOTS %d\n", TM_VSLOTS);
             g_free(uf); g_free(pw); if (txk) { wipe(txk, strlen(txk)); g_free(txk); }
             started = 1;
             emit("READY\n");
@@ -2042,6 +2328,15 @@ static int run_ipc(int is_caller)
             unsigned vw, vh;
             if (!tv_parse_vsr_cmd(line, &msi, &vw, &vh)) { emit("ERR bad-vsr\n"); continue; }
             tm_vsr_request(&g_tm, msi, vw, vh);
+        } else if (g_str_has_prefix(line, "VRANGE ")) {
+            /* A meeting: which SSRCs are which picture's. */
+            int pic;
+            guint32 lo, hi;
+            if (!tv_parse_vrange_cmd(line, &pic, &lo, &hi)) { emit("ERR bad-vrange\n"); continue; }
+            g_mutex_lock(&g_tm.vlock);
+            g_tm.vslot[pic].lo = lo;
+            g_tm.vslot[pic].hi = hi;
+            g_mutex_unlock(&g_tm.vlock);
         } else if (g_str_has_prefix(line, "TURN ")) {
             /* How the phone is held (the Phone app's deviceOrientation), for what we send. */
             int turns;

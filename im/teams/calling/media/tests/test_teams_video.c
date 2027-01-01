@@ -183,6 +183,39 @@ static void test_turn(void)
     CHECK(!tv_parse_turn_cmd("TURN -1", &t));
     CHECK(!tv_parse_turn_cmd("TURN", &t));
     CHECK(!tv_parse_turn_cmd("TURNS 1", &t));
+    {
+        int pic = -1;
+        uint32_t lo = 0, hi = 0;
+        CHECK(tv_parse_vrange_cmd("VRANGE 0 75134 75233", &pic, &lo, &hi) && pic == 0 && lo == 75134 && hi == 75233);
+        CHECK(tv_parse_vrange_cmd("VRANGE 3 1 4294967295", &pic, &lo, &hi) && pic == 3 && lo == 1 && hi == 4294967295u);
+        CHECK(tv_parse_vrange_cmd("VRANGE 1 7 7", &pic, &lo, &hi) && lo == 7 && hi == 7);
+        CHECK(!tv_parse_vrange_cmd("VRANGE 4 1 2", &pic, &lo, &hi));            /* no such picture */
+        CHECK(!tv_parse_vrange_cmd("VRANGE 0 0 2", &pic, &lo, &hi));            /* 0 is no SSRC */
+        CHECK(!tv_parse_vrange_cmd("VRANGE 0 9 8", &pic, &lo, &hi));            /* backwards */
+        CHECK(!tv_parse_vrange_cmd("VRANGE 0 1 4294967296", &pic, &lo, &hi));   /* past 32 bits */
+        CHECK(!tv_parse_vrange_cmd("VRANGE 0 1 99999999999999999999", &pic, &lo, &hi));
+        CHECK(!tv_parse_vrange_cmd("VRANGE 0 1", &pic, &lo, &hi));
+        CHECK(!tv_parse_vrange_cmd("VRANGE 0 1 2 3", &pic, &lo, &hi));
+        CHECK(!tv_parse_vrange_cmd("VRANGE 0 1 2 ", &pic, &lo, &hi));
+        CHECK(!tv_parse_vrange_cmd("VRANGE  0 1 2", &pic, &lo, &hi));
+        CHECK(!tv_parse_vrange_cmd("VRANGE -1 1 2", &pic, &lo, &hi));
+        CHECK(!tv_parse_vrange_cmd("VRANGE a 1 2", &pic, &lo, &hi));
+        CHECK(!tv_parse_vrange_cmd("VRANGE", &pic, &lo, &hi));
+        CHECK(!tv_parse_vrange_cmd("VRANGES 0 1 2", &pic, &lo, &hi));
+        CHECK(pic == 1 && lo == 7 && hi == 7);                                  /* a refused line changes nothing */
+    }
+    {
+        const uint32_t none_lo[4] = { 0, 0, 0, 0 }, none_hi[4] = { 0, 0, 0, 0 };
+        const uint32_t lo[4] = { 75134, 75234, 0, 75434 }, hi[4] = { 75233, 75333, 0, 75533 };
+        CHECK(tv_stream_picture(none_lo, none_hi, 4, 75134) == -2);             /* nothing told: the caller's choice */
+        CHECK(tv_stream_picture(lo, hi, 4, 75134) == 0 && tv_stream_picture(lo, hi, 4, 75233) == 0);
+        CHECK(tv_stream_picture(lo, hi, 4, 75234) == 1);
+        CHECK(tv_stream_picture(lo, hi, 4, 75533) == 3);
+        CHECK(tv_stream_picture(lo, hi, 4, 75334) == -1);                       /* the picture with no range */
+        CHECK(tv_stream_picture(lo, hi, 4, 75133) == -1 && tv_stream_picture(lo, hi, 4, 75534) == -1);
+        CHECK(tv_stream_picture(lo, hi, 4, 0) == -1);
+        CHECK(tv_stream_picture(lo, hi, 1, 75234) == -1);                       /* only as many as asked */
+    }
     /* the front camera's picture turns the opposite way to the phone (checked on a call) */
     CHECK(!strcmp(tv_send_direction(0), "identity"));
     CHECK(!strcmp(tv_send_direction(1), "90l"));

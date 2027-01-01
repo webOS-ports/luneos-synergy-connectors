@@ -295,6 +295,43 @@ int tv_parse_turn_cmd(const char *line, int *turns)
     return 1;
 }
 
+int tv_parse_vrange_cmd(const char *line, int *picture, uint32_t *lo, uint32_t *hi)
+{
+    unsigned long long v[3];
+    const char *p = line;
+    if (strncmp(p, "VRANGE ", 7))
+        return 0;
+    p += 7;
+    for (int i = 0; i < 3; i++) {
+        char *end = NULL;
+        if (*p < '0' || *p > '9')
+            return 0;
+        v[i] = strtoull(p, &end, 10);
+        if (end - p > 10 || *end != (i < 2 ? ' ' : '\0'))
+            return 0;
+        p = end + 1;
+    }
+    if (v[0] >= TV_PICTURES || v[1] < 1 || v[2] > 0xFFFFFFFFull || v[1] > v[2])
+        return 0;
+    *picture = (int)v[0];
+    *lo = (uint32_t)v[1];
+    *hi = (uint32_t)v[2];
+    return 1;
+}
+
+int tv_stream_picture(const uint32_t *lo, const uint32_t *hi, int n, uint32_t ssrc)
+{
+    int told = 0;
+    for (int i = 0; i < n; i++) {
+        if (!hi[i])
+            continue;
+        told = 1;
+        if (ssrc >= lo[i] && ssrc <= hi[i])
+            return i;
+    }
+    return told ? -1 : -2;
+}
+
 const char *tv_send_direction(int device_turns)
 {
     static const char *const direction[] = { "identity", "90r", "180", "90l" };

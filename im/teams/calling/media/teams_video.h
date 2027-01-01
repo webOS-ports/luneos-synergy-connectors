@@ -109,6 +109,17 @@ int tv_parse_video_cmd(const char *line, int *on, unsigned *w, unsigned *h, unsi
  * 1 left edge up, 2 upside down, 3 right edge up). Returns 1 and fills *turns for a valid line. */
 int tv_parse_turn_cmd(const char *line, int *turns);
 
+/* "VRANGE <picture> <lo> <hi>": the SSRCs the far side sends picture's video under (a meeting
+ * gives each of our video sections a range, "a=x-ssrc-range"). picture is 0 to TV_PICTURES - 1,
+ * lo and hi are 1 to 2^32-1 with lo <= hi. Returns 1 when line is one. */
+#define TV_PICTURES 4
+int tv_parse_vrange_cmd(const char *line, int *picture, uint32_t *lo, uint32_t *hi);
+
+/* Which picture a video stream is: the one whose range (lo[i]..hi[i], hi[i] 0: none told) has
+ * ssrc. -1: ranges were told and none has it, which is no stream of ours to show. -2: no range was
+ * told at all (a call that is no meeting), so the caller gives it the next free picture. */
+int tv_stream_picture(const uint32_t *lo, const uint32_t *hi, int n, uint32_t ssrc);
+
 /* Teams carries no rotation with the video (its SDP has no urn:3gpp:video-orientation): the far
  * side shows the picture as it comes. The videoflip direction that keeps our front camera's
  * picture upright with the phone held device_turns quarter turns round, on top of the turn that
